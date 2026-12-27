@@ -1,0 +1,8 @@
+/WatchHealth.xcodeproj/
+/DerivedData/
+/build/
+*.xcresult/
+*.ipa
+*.mobileprovision
+*.p12
+.DS_Store

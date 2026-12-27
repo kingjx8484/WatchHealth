@@ -1,0 +1,62 @@
+name: WatchHealth
+options:
+  developmentLanguage: zh-Hans
+fileGroups:
+  - Config
+targets:
+  WatchHealth:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - WatchHealth
+    dependencies:
+      - sdk: HealthKit.framework
+      - sdk: Charts.framework
+    entitlements:
+      path: Config/WatchHealth.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.background-delivery: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.watchhealth
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Config/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/WatchHealth.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
+    attributes:
+      SystemCapabilities:
+        com.apple.HealthKit:
+          enabled: 1
+  WatchHealthTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - WatchHealthTests
+    dependencies:
+      - target: WatchHealth
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.watchhealth.tests
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/WatchHealth.app/WatchHealth"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  WatchHealth:
+    build:
+      targets:
+        WatchHealth: all
+        WatchHealthTests: [test]
+    test:
+      config: Debug
+      targets:
+        - WatchHealthTests

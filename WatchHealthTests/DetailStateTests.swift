@@ -4,6 +4,19 @@ import XCTest
 @testable import WatchHealth
 
 final class DetailStateTests: XCTestCase {
+    func testPendingDetailRoutesBlockOnlyTheirOwnMetric() {
+        let exercise = HKQuantityTypeIdentifier.appleExerciseTime.rawValue
+        let waiting: Set<String> = [exercise, HealthMetric.sleep.id, HealthMetric.ecg.id]
+        let direct = DashboardRoute.metric(exercise)
+        for route in [direct, .groupMetric(exercise), .sleep, .metric(HealthMetric.ecg.id), .recording(UUID())] {
+            XCTAssertTrue(route.isPending(in: waiting))
+            XCTAssertFalse(route.isPending(in: []))
+        }
+        XCTAssertFalse(DashboardRoute.metric(HKQuantityTypeIdentifier.stepCount.rawValue).isPending(in: waiting))
+        XCTAssertFalse(DashboardRoute.group(.mobility).isPending(in: waiting))
+        XCTAssertFalse(DashboardRoute.export.isPending(in: waiting))
+    }
+
     func testPeriodsSurviveTabSwitchAndRemainIndependentByRouteAndTab() {
         var navigation = TabNavigation()
         let steps = HKQuantityTypeIdentifier.stepCount.rawValue
@@ -71,7 +84,7 @@ final class DetailStateTests: XCTestCase {
     private func file() throws -> ExportFile {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("[]".utf8).write(to: url)
-        return ExportFile(url: url, count: 1, aggregateCount: 0, metricIDs: [HealthMetric.sleep.id])
+        return ExportFile(url: url, count: 1, aggregateCount: 0, sampleIDs: [HealthMetric.sleep.id: UUID()])
     }
 
     @MainActor

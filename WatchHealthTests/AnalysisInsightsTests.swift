@@ -1,0 +1,268 @@
+import Foundation
+import HealthKit
+import XCTest
+@testable import WatchHealth
+
+final class AnalysisInsightsTests: XCTestCase {
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? calendar.timeZone
+        return calendar
+    }
+
+    private func day(_ offset: Int) -> Date { Date(timeIntervalSince1970: Double(offset) * 86400) }
+
+    private func point(_ offset: Int, _ value: Double) -> MetricTrend.Point {
+        MetricTrend.Point(day: day(offset), value: value, minimum: nil, maximum: nil, series: 0)
+    }
+
+    private func insights(_ history: AnalysisHistory, period: TrendPeriod = .week) -> AnalysisInsights {
+        AnalysisInsights(history: history, period: period, goal: SleepGoal(minutes: 420))
+    }
+
+    private func trend(_ history: AnalysisHistory, selection: AnalysisSelection,
+                       access: HealthAccess = .requested) -> AnalysisTrend {
+        AnalysisTrend(selection: selection, history: history, access: access, needsAccessGuide: false,
+                      at: day(0), calendar: calendar)
+    }
+
+    func testEmptyAndOneOrTwoDaysProduceNoHighlightsOrNotices() {
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        for count in 0...2 {
+            let input = Array([point(-1, 10), point(0, 90)].suffix(count))
+            let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: input])
+            let report = insights(history)
+            XCTAssertTrue(report.highlights.isEmpty)
+            XCTAssertTrue(report.emptyMessage?.contains("3 天") == true)
+            XCTAssertNil(report.debt)
+            XCTAssertNil(trend(history, selection: selection).notice)
+        }
+    }
+
+    func testLargestRelativeDifferencesWinAcrossUnitsAndTiesUseMetricOrder() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .resting: [point(-6, 60), point(-3, 60), point(-1, 90)],
+            .exercise: [point(-4, 20), point(-3, 20), point(0, 10)],
+            .daylight: [point(-2, 80), point(-1, 80), point(0, 120)],
+            .variability: [point(-2, 100), point(-1, 100), point(0, 110)]
+        ])
+        let report = insights(history)
+        XCTAssertNil(report.emptyMessage)
+        XCTAssertEqual(report.highlights.map(\.metric), [.resting, .exercise])
+        XCTAssertEqual(report.highlights.map(\.day), [day(-1), day(0)])
+        XCTAssertEqual(report.highlights.map(\.recorded), [3, 3])
+        XCTAssertEqual(report.highlights.map(\.difference), [30, -10])
+        XCTAssertEqual(report.highlights.map(\.relativeMagnitude), [0.5, 0.5])
+        XCTAssertTrue(history.series(.stress, in: .week).points.isEmpty)
+    }
+
+    func testRealZeroCanBeLatestHighlightButZeroMedianIsNotRanked() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(-6, 30), point(-4, 40), point(0, 0)],
+            .daylight: [point(-2, 0), point(-1, 0), point(0, 60)]
+        ])
+        let report = insights(history)
+        XCTAssertEqual(report.highlights.map(\.metric), [.exercise])
+        XCTAssertEqual(report.highlights.first?.differenceLabel, "低于本期中位数 30 分钟")
+        var selection = AnalysisSelection()
+        for metric in [AnalysisMetric.exercise, .daylight] {
+            selection.metric = metric
+            XCTAssertNil(trend(history, selection: selection).notice)
+        }
+    }
+
+    func testPeriodSwitchRecomputesRankingAndNoticeAgainstSelectedWindow() {
+        let older = (-12 ... -8).map { point($0, 60) }
+        let recent = [point(-6, 30), point(-2, 30), point(0, 60)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: older + recent])
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        XCTAssertEqual(insights(history).highlights.first?.median, 30)
+        XCTAssertEqual(trend(history, selection: selection).notice?.difference, 30)
+        selection.period = .month
+        XCTAssertNil(trend(history, selection: selection).notice)
+        XCTAssertTrue(insights(history, period: .month).highlights.isEmpty)
+        XCTAssertEqual(history.series(.exercise, in: .month).median, 60)
+    }
+
+    func testDebtUsesSevenWakeDaysEvenInMonthAndRecalculatesWithoutCountingGaps() throws {
+        func night(_ offset: Int, hours: Double) -> SleepSummary {
+            let wake = day(offset).addingTimeInterval(5 * 3600)
+            let interval = DateInterval(start: day(offset).addingTimeInterval(-6 * 3600), end: day(offset).addingTimeInterval(12 * 3600))
+            let segment = SleepSummary.Segment(stage: .asleepCore, start: wake.addingTimeInterval(-hours * 3600), end: wake)
+            return SleepSummary(segments: [segment], within: interval)
+        }
+        let nights = [night(-7, hours: 3), night(-6, hours: 6), night(0, hours: 8)]
+        let now = day(0).addingTimeInterval(12 * 3600)
+        let history = AnalysisHistory(at: now, calendar: calendar, nights: nights)
+        for period in TrendPeriod.allCases {
+            let debt = try XCTUnwrap(insights(history, period: period).debt)
+            XCTAssertEqual(debt.recordedNights, 2)
+            XCTAssertEqual(debt.missingLabel, "60 分钟")
+        }
+        XCTAssertEqual(history.debt(goal: SleepGoal(minutes: 480))?.missingMinutes, 120)
+        XCTAssertEqual(history.series(.sleep, in: .week).points.map(\.day), [day(-6), day(0)])
+        let failed = AnalysisHistory(at: now, calendar: calendar, nights: nights, failed: [.sleep])
+        XCTAssertNil(insights(failed).debt)
+    }
+
+    func testOngoingSleepNeverTriggersEarlyDebtOrChangeNotice() {
+        let now = day(0).addingTimeInterval(4 * 3600)
+        let windows = SleepSummary.windows(at: now, count: 3, calendar: calendar)
+        let nights = windows.map { interval -> SleepSummary in
+            let start = calendar.startOfDay(for: interval.end)
+            let segment = SleepSummary.Segment(stage: .asleepDeep, start: start, end: start.addingTimeInterval(7 * 3600))
+            return SleepSummary(segments: [segment], within: interval, asOf: now)
+        }
+        let history = AnalysisHistory(at: now, calendar: calendar, nights: nights)
+        var selection = AnalysisSelection()
+        selection.metric = .sleep
+        XCTAssertTrue(history.sleepOngoing)
+        XCTAssertEqual(history.series(.sleep, in: .week).points.map(\.value), [7, 7, 4])
+        XCTAssertNil(insights(history).debt)
+        XCTAssertTrue(insights(history).highlights.isEmpty)
+        XCTAssertNil(trend(history, selection: selection).notice)
+    }
+
+    func testNoticeThresholdsIncludeBothDirectionsAtBoundaryButNotJustInside() throws {
+        let cases: [(AnalysisMetric, Double, Double, String)] = [
+            (.stress, 50, 10, "10 分"), (.variability, 50, 10, "20%"), (.resting, 60, 6, "10%"),
+            (.sleep, 7, 1, "60 分钟"), (.exercise, 45, 30, "30 分钟"), (.daylight, 60, 30, "30 分钟")
+        ]
+        for (metric, middle, threshold, label) in cases {
+            func comparison(_ delta: Double) throws -> AnalysisComparison {
+                let series = AnalysisSeries(metric: metric, days: [day(-3), day(-2), day(-1), day(0)],
+                                            values: [day(-3): middle, day(-2): middle, day(0): middle + delta])
+                return try XCTUnwrap(AnalysisComparison(metric: metric, series: series))
+            }
+            for sign in [-1.0, 1.0] {
+                XCTAssertFalse(try comparison(sign * (threshold - 0.01)).meetsThreshold, metric.rawValue)
+                let exact = try comparison(sign * threshold)
+                XCTAssertTrue(exact.meetsThreshold, metric.rawValue)
+                XCTAssertEqual(exact.thresholdLabel, label)
+                XCTAssertTrue(try comparison(sign * (threshold + 0.01)).meetsThreshold, metric.rawValue)
+            }
+        }
+    }
+
+    func testStaleLatestDayIsDatedInInsightsButNotPresentedAsToday() {
+        let input = [point(-5, 30), point(-2, 30), point(-1, 90)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: input])
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        XCTAssertEqual(insights(history).highlights.first?.day, day(-1))
+        XCTAssertNil(trend(history, selection: selection).notice)
+    }
+
+    func testFractionalThresholdsAllowOnlyRepresentationalRounding() throws {
+        let cases: [(AnalysisMetric, Double, Double)] = [(.resting, 60.2, 66.22), (.sleep, 7.2, 8.2), (.sleep, 8.2, 7.2)]
+        for (metric, middle, boundary) in cases {
+            func comparison(_ value: Double) throws -> AnalysisComparison {
+                let series = AnalysisSeries(metric: metric, days: [day(-2), day(-1), day(0)],
+                                            values: [day(-2): middle, day(-1): middle, day(0): value])
+                return try XCTUnwrap(AnalysisComparison(metric: metric, series: series))
+            }
+            let step = boundary > middle ? 0.0001 : -0.0001
+            XCTAssertTrue(try comparison(boundary).meetsThreshold)
+            XCTAssertFalse(try comparison(boundary - step).meetsThreshold)
+            XCTAssertTrue(try comparison(boundary + step).meetsThreshold)
+        }
+    }
+
+    func testOldWindowCannotFeedChartGridInsightsOrEmptyExerciseList() throws {
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        let input = [point(-3, 10), point(-1, 10), point(0, 60)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: input])
+        var shifted = calendar
+        shifted.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: -8 * 3600))
+        XCTAssertNotNil(trend(history, selection: selection).notice)
+        for (now, local) in [(day(1), calendar), (day(0), shifted)] {
+            let result = AnalysisTrend(selection: selection, history: history, access: .requested,
+                                       needsAccessGuide: false, at: now, calendar: local)
+            XCTAssertNil(result.visibleHistory)
+            XCTAssertEqual(result.message, "正在读取近期记录…")
+            XCTAssertNil(result.notice)
+            XCTAssertFalse(result.showsEmptyExerciseList)
+            XCTAssertTrue(result.series.points.isEmpty)
+            XCTAssertEqual(result.days.last, local.startOfDay(for: now))
+        }
+        for access in [HealthAccess.needsRequest, .unavailable, .checking, .failed] {
+            XCTAssertNil(trend(history, selection: selection, access: access).visibleHistory)
+        }
+    }
+
+    func testMedianAndRangeUseSamePrecisionAsDailyReadingsAndHighlights() throws {
+        let input = [point(-3, 10.12), point(-1, 10.12), point(0, 20.24)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: input])
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        let result = trend(history, selection: selection)
+        let highlight = try XCTUnwrap(insights(history).highlights.first)
+        XCTAssertEqual(result.rangeLabel, "本期范围 10.12 – 20.24 分钟")
+        XCTAssertEqual(MetricFormatter.trendNumber(result.series.median), "10.12")
+        XCTAssertEqual(highlight.differenceLabel, "高于本期中位数 10.12 分钟")
+        XCTAssertEqual(result.readings(goals: DailyGoals()).rows.last?.detail, highlight.differenceLabel)
+    }
+
+    func testDismissalSurvivesRefreshButResetsOnPeriodMetricOrDayChange() {
+        let input = [point(-3, 60), point(-2, 60), point(0, 70)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.resting: input])
+        var selection = AnalysisSelection()
+        selection.metric = .resting
+        XCTAssertEqual(trend(history, selection: selection).notice?.day, day(0))
+        selection.dismissedNoticeDay = day(0)
+        for _ in 0..<2 { XCTAssertNil(trend(history, selection: selection).notice) }
+        selection.period = .month
+        XCTAssertNotNil(trend(history, selection: selection).notice)
+        selection.dismissedNoticeDay = day(0)
+        selection.selectFromGrid(.daylight)
+        XCTAssertNil(selection.dismissedNoticeDay)
+        XCTAssertNil(trend(history, selection: selection).notice)
+        selection.metric = .resting
+        selection.dismissedNoticeDay = day(-1)
+        XCTAssertNotNil(trend(history, selection: selection).notice)
+        XCTAssertNil(trend(history, selection: selection, access: .failed).notice)
+    }
+
+    func testPendingReadTypesHideOldExerciseStressAndDebtWithoutHidingOtherMetrics() {
+        let input = [point(-3, 50), point(-2, 50), point(0, 90)]
+        let interval = DateInterval(start: day(0).addingTimeInterval(-3600), end: day(0))
+        let segment = SleepSummary.Segment(stage: .asleepCore, start: interval.start, end: interval.end)
+        let night = SleepSummary(segments: [segment], within: interval)
+        let history = AnalysisHistory(at: day(0), calendar: calendar,
+                                      daily: [.exercise: input, .variability: input, .daylight: input], nights: [night],
+                                      pending: [.exercise, .variability, .sleep])
+        let report = insights(history)
+        XCTAssertEqual(report.pending, [.stress, .variability, .sleep, .exercise])
+        XCTAssertTrue(report.failed.isEmpty)
+        XCTAssertEqual(report.highlights.map(\.metric), [.daylight])
+        XCTAssertNil(report.debt)
+        for metric in report.pending {
+            var selection = AnalysisSelection()
+            selection.metric = metric
+            let pending = trend(history, selection: selection)
+            XCTAssertTrue(pending.showsAccessGuide)
+            XCTAssertTrue(pending.message?.contains("待授权") == true)
+            XCTAssertTrue(pending.series.points.isEmpty)
+            XCTAssertNil(pending.notice)
+            XCTAssertNil(pending.readings(goals: DailyGoals()).exerciseSummary)
+        }
+    }
+
+    func testFailureRemovesStaleReadingsAndDerivedStressFromInsights() {
+        let input = [point(-3, 50), point(-2, 50), point(0, 90)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar,
+                                      daily: [.exercise: input, .variability: input], failed: [.variability, .exercise])
+        let report = insights(history)
+        XCTAssertEqual(report.failed, [.stress, .variability, .exercise])
+        XCTAssertTrue(report.highlights.isEmpty)
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        let failed = trend(history, selection: selection)
+        XCTAssertNil(failed.notice)
+        XCTAssertTrue(failed.message?.contains("失败") == true)
+        XCTAssertNil(failed.readings(goals: DailyGoals()).exerciseSummary)
+    }
+}

@@ -61,6 +61,18 @@ struct SleepSelection: Equatable, Sendable {
     }
 }
 
+enum SleepAccess {
+    case hidden, pending, readable
+
+    init(access: HealthAccess, pendingReadIDs: Set<String>) {
+        guard access == .requested else {
+            self = .hidden
+            return
+        }
+        self = pendingReadIDs.contains(HealthMetric.sleep.id) ? .pending : .readable
+    }
+}
+
 enum SleepMode: String, CaseIterable, Sendable {
     case night = "夜间睡眠"
     case nap = "日间小憩"
@@ -68,6 +80,19 @@ enum SleepMode: String, CaseIterable, Sendable {
     func emptyMessage(hasUnstagedSleep: Bool) -> String {
         if hasUnstagedSleep { return "这段时间有睡眠记录，但没有分期，暂时无法计算实际睡眠。" }
         return self == .night ? "这一晚暂无可读的睡眠分期。" : "这一天暂无可读的小憩记录。"
+    }
+
+    func windowDescription(for day: Date, at now: Date, calendar: Calendar) -> String {
+        let today = calendar.isDate(day, inSameDayAs: now)
+        let hour = calendar.component(.hour, from: now)
+        switch self {
+        case .night:
+            return today && hour < 12 ? "统计前一天 18:00 至目前的记录。" : "统计前一天 18:00 至当天 12:00 的记录。"
+        case .nap:
+            if today && hour < 12 { return "今天的小憩统计从 12:00 开始，不计入夜间评分。" }
+            let end = today && hour < 18 ? "目前" : " 18:00"
+            return "小憩统计当天 12:00 至\(end)，不计入夜间评分。"
+        }
     }
 
     func windows(for day: Date, at now: Date, calendar: Calendar) -> [DateInterval] {
@@ -90,6 +115,18 @@ enum SleepMode: String, CaseIterable, Sendable {
             }
             return windows
         }
+    }
+}
+
+enum SleepEvidence: Hashable {
+    case score, vitals
+
+    static func links(mode: SleepMode, hasScore: Bool, conclusion: SleepVitals.Conclusion?) -> [Self] {
+        guard mode == .night else { return [] }
+        var links: [Self] = []
+        if hasScore { links.append(.score) }
+        if conclusion != nil { links.append(.vitals) }
+        return links
     }
 }
 
@@ -122,12 +159,20 @@ struct SleepStages: Sendable {
     }
 
     struct Portion: Identifiable, Sendable {
+        enum Tone { case neutral, increased, decreased }
+
         let stage: HKCategoryValueSleepAnalysis
         let seconds: TimeInterval
         let share: Double
         let displayPercent: Int
         let meanSeconds: TimeInterval?
         var differenceMinutes: Double? { meanSeconds.map { (seconds - $0) / 60 } }
+        var differenceTone: Tone {
+            guard stage != .awake, let delta = differenceMinutes?.rounded(), delta.isFinite, delta != 0 else {
+                return .neutral
+            }
+            return delta > 0 ? .increased : .decreased
+        }
         var id: Int { stage.rawValue }
     }
 
@@ -225,6 +270,7 @@ struct SleepDebt: Sendable {
     let capped: Bool
     let deficitSeconds: TimeInterval
     var hasDeficit: Bool { deficitSeconds > 0 }
+    var missingLabel: String { hasDeficit && deficitSeconds < 60 ? "不足 1 分钟" : "\(missingMinutes) 分钟" }
 
     init?(newestFirst seconds: [TimeInterval?], goal: SleepGoal) {
         let recorded = seconds.prefix(Self.windowNights).compactMap { DashboardMath.positive($0) }
@@ -267,7 +313,7 @@ struct SleepDebtSummary {
         let unrecorded = SleepDebt.windowNights - debt.recordedNights
         excluded = unrecorded > 0 ? "其余 \(unrecorded) 晚未计入" : nil
         let underMinute = debt.hasDeficit && debt.deficitSeconds < 60
-        missing = underMinute ? "不足 1 分钟" : "\(debt.missingMinutes) 分钟"
+        missing = debt.missingLabel
         estimate = MetricFormatter.duration(Double(debt.suggestedMinutes) * 60)
         if !debt.hasDeficit {
             message = "有记录的夜晚均达到目标。"

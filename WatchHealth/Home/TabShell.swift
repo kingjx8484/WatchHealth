@@ -17,6 +17,15 @@ enum DashboardRoute: Hashable {
         }
     }
 
+    func isPending(in pendingReadIDs: Set<String>) -> Bool {
+        switch self {
+        case .sleep: return pendingReadIDs.contains(HealthMetric.sleep.id)
+        case .recording: return pendingReadIDs.contains(HealthMetric.ecg.id)
+        case .metric(let id), .groupMetric(let id): return pendingReadIDs.contains(id)
+        case .group, .export: return false
+        }
+    }
+
     var metricDestination: (metric: HealthMetric, period: TrendPeriod)? {
         let target: (id: String, period: TrendPeriod)
         switch self {
@@ -114,11 +123,11 @@ struct TabShell: View {
         let filters = Binding(get: { navigation[tab, route] }, set: { navigation[tab, route] = $0 })
         switch route {
         case .sleep:
-            liveDetail { SleepDetailView(metric: .sleep, manager: $0, showWeek: filters.showWeek) }
+            liveDetail(route) { SleepDetailView(metric: .sleep, manager: $0, showWeek: filters.showWeek) }
         case .recording(let identifier):
-            liveDetail { ECGDetailView(identifier: identifier, manager: $0) }
+            liveDetail(route) { ECGDetailView(identifier: identifier, manager: $0) }
         case .metric, .groupMetric:
-            liveDetail { manager in
+            liveDetail(route) { manager in
                 if let target = route.metricDestination {
                     MetricDetailView(metric: target.metric, manager: manager, period: filters.period)
                 } else {
@@ -128,13 +137,14 @@ struct TabShell: View {
         case .group(let group):
             MetricGroupView(group: group, model: model)
         case .export:
-            liveDetail { ExportView(manager: $0, options: filters.export) }
+            liveDetail(route) { ExportView(manager: $0, options: filters.export) }
         }
     }
 
     @ViewBuilder
-    private func liveDetail<Content: View>(@ViewBuilder content: (HealthKitManager) -> Content) -> some View {
-        if let manager = model.manager, model.reportRequest(active: scenePhase == .active) != nil {
+    private func liveDetail<Content: View>(_ route: DashboardRoute, @ViewBuilder content: (HealthKitManager) -> Content) -> some View {
+        if let manager = model.manager, !route.isPending(in: manager.pendingReadIDs),
+           model.reportRequest(active: scenePhase == .active) != nil {
             content(manager).id(model.generation)
         } else {
             ScrollView { HealthAccessPanel().padding() }.background(HealthStyle.canvas)

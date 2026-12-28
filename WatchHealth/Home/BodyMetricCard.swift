@@ -67,10 +67,12 @@ struct BodyMetricCard: View {
                     }
                 }
                 if identifier == .oxygenSaturation {
-                    let scale = history?.baseline == nil ? "最新值 · 暂无此前 28 天常态" : "最新值 · 此前 28 天常态"
-                    Text(historyMessage ?? (canOpen ? scale : "最新值刻度")).font(.caption2).foregroundStyle(HealthStyle.muted)
+                    Text(historyMessage ?? "最新值刻度").font(.caption2).foregroundStyle(HealthStyle.muted)
                 } else if identifier == .vo2Max {
                     Text("最新值分段").font(.caption2).foregroundStyle(HealthStyle.muted)
+                } else if historyMessage == nil, let summary = history?.weekSummary(for: metric) {
+                    Text(summary).font(.caption2).foregroundStyle(HealthStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(time).font(.caption2).foregroundStyle(HealthStyle.muted).minimumScaleFactor(0.75)
                 if let sample {

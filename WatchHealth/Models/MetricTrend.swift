@@ -36,5 +36,6 @@ struct MetricTrend: Sendable {
     let aggregation: Aggregation
     let unit: String
     let domain: ClosedRange<Date>
+    let days: [Date]
     let points: [Point]
 }

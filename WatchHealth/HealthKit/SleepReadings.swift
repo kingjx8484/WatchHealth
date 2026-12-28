@@ -54,13 +54,17 @@ extension HealthKitManager {
         guard let start = nights.compactMap({ $0.segments.first?.start }).min(),
               let end = nights.first?.segments.last?.end, start < end else { return SleepVitals() }
         let interval = DateInterval(start: start, end: end)
-        async let variability = readings(.heartRateVariabilitySDNN, unit: .milliseconds, in: interval)
-        async let pulse = readings(.heartRate, unit: .perMinute, in: interval)
-        async let breathing = readings(.respiratoryRate, unit: .perMinute, in: interval)
-        async let oxygen = readings(.oxygenSaturation, unit: .percent, in: interval)
-        async let wrist = readings(.appleSleepingWristTemperature, unit: .celsius, in: interval)
+        async let variability = vitalReadings(.variability, in: interval)
+        async let pulse = vitalReadings(.pulse, in: interval)
+        async let breathing = vitalReadings(.breathing, in: interval)
+        async let oxygen = vitalReadings(.oxygen, in: interval)
+        async let wrist = vitalReadings(.wrist, in: interval)
         return await SleepVitals(newestFirst: nights, results: [
             .variability: variability, .pulse: pulse, .breathing: breathing, .oxygen: oxygen, .wrist: wrist
-        ])
+        ], pendingReadIDs: pendingReadIDs)
+    }
+
+    private func vitalReadings(_ vital: SleepVital, in interval: DateInterval) async -> QueryResult<[TimedReading]> {
+        await readings(vital.identifier, unit: vital.unit, in: interval)
     }
 }

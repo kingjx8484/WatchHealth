@@ -65,6 +65,7 @@ struct SleepDebtCard: View {
 struct SleepScoreCard: View {
     let score: SleepScore
     let goal: SleepGoal
+    @Binding var expanded: Bool
 
     var body: some View {
         HealthCard {
@@ -80,7 +81,7 @@ struct SleepScoreCard: View {
                 Text("三项合计 \(score.total) 分，满分 100 分。仅供个人记录参考。")
                     .font(.caption).foregroundStyle(HealthStyle.muted)
                 Divider()
-                DisclosureGroup {
+                DisclosureGroup(isExpanded: $expanded) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("时长：核心睡眠、深睡和快速眼动的合计时长，除以目标（\(MetricFormatter.duration(goal.seconds))），乘 50 后四舍五入，最多 50 分。")
                         Text("就寝时间：按首次入睡的本地时间，22:00 至次日 00:00 得 30 分。早于或晚于这个时段，每满 6 分钟扣 1 分。")
@@ -122,7 +123,8 @@ struct SleepVitalsCard: View {
                     switch vitals.conclusion {
                     case .stable: StatusBadge(title: "全部平稳", color: HealthStyle.teal)
                     case .deviation: StatusBadge(title: "有偏离项", color: HealthStyle.amber)
-                    case .insufficient: StatusBadge(title: "记录不足", color: HealthStyle.muted)
+                    case .insufficient, .failed, .pending:
+                        StatusBadge(title: vitals.conclusion.rawValue, color: HealthStyle.muted)
                     }
                 }
                 let count = typeSize >= .accessibility3 ? 1 : (typeSize >= .xLarge ? 2 : 5)
@@ -130,12 +132,15 @@ struct SleepVitalsCard: View {
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(SleepVital.allCases, id: \.self) { vital in
                         if let comparison = vitals.comparisons[vital] {
-                            VitalColumn(vital: vital, comparison: comparison, failed: vitals.failed.contains(vital))
+                            VitalColumn(vital: vital, comparison: comparison, status: vitals.status(for: vital))
                         }
                     }
                 }
                 if !vitals.failed.isEmpty {
-                    Text("部分体征读取失败，请解锁后下拉重试。").font(.caption).foregroundStyle(HealthStyle.amber)
+                    Text("部分或全部体征读取失败，请解锁后下拉重试。").font(.caption).foregroundStyle(HealthStyle.amber)
+                }
+                if !vitals.pending.isEmpty {
+                    Text("待授权的体征不参与比较，可在读取项目中选择。").font(.caption).foregroundStyle(HealthStyle.muted)
                 }
                 Text("圆点为当夜中位数，色带是此前 28 晚的个人范围。每项至少需要 3 晚记录，偏离仅表示超出过往范围。")
                     .font(.caption).foregroundStyle(HealthStyle.muted)
@@ -147,7 +152,7 @@ struct SleepVitalsCard: View {
 private struct VitalColumn: View {
     let vital: SleepVital
     let comparison: VitalComparison
-    let failed: Bool
+    let status: String
 
     private var color: Color {
         switch vital {
@@ -156,16 +161,6 @@ private struct VitalColumn: View {
         case .breathing: return HealthStyle.aqua
         case .oxygen: return HealthStyle.blue
         case .wrist: return HealthStyle.amber
-        }
-    }
-
-    private var status: String {
-        if failed { return "读取失败" }
-        switch comparison.status {
-        case .within: return "范围内"
-        case .above: return "偏高"
-        case .below: return "偏低"
-        case .none: return comparison.value == nil ? "暂无" : "积累中"
         }
     }
 

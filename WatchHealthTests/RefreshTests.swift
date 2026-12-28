@@ -3,7 +3,152 @@ import HealthKit
 import XCTest
 @testable import WatchHealth
 
+@MainActor
+private final class TestDeliveryStore: DeliveryStore {
+    enum Failure: Error { case unavailable }
+    var pendingReadIDs: Set<String> = []
+    var failures: Set<String> = []
+    var starts = 0
+    var stops = 0
+    var registrations: [String] = []
+    var removals: [String] = []
+    var duringRegistration: (@MainActor (String) -> Void)?
+
+    func startObserver(_ query: HKObserverQuery) { starts += 1 }
+    func stopObserver(_ query: HKObserverQuery) { stops += 1 }
+
+    func setDelivery(_ enabled: Bool, for metric: HealthMetric) async throws {
+        if enabled {
+            registrations.append(metric.id)
+            let action = duringRegistration
+            duringRegistration = nil
+            action?(metric.id)
+        } else {
+            removals.append(metric.id)
+        }
+        if failures.contains(metric.id) { throw Failure.unavailable }
+    }
+}
+
 final class RefreshTests: XCTestCase {
+    @MainActor
+    func testChangedTargetsDuringRegistrationReplaceStalePlan() async {
+        let store = TestDeliveryStore()
+        let delivery = BackgroundDelivery()
+        store.pendingReadIDs = [HealthMetric.sleep.id]
+        delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        store.duringRegistration = { identifier in
+            store.pendingReadIDs = [identifier]
+            delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        }
+        let success = await delivery.enable(using: store)
+        XCTAssertTrue(success)
+        XCTAssertEqual(store.stops, 1)
+        XCTAssertEqual(store.starts, 3)
+        XCTAssertEqual(Set(store.registrations), Set(DeliveryTargets.all.map(\.id)))
+        store.registrations.removeAll()
+        let repeated = await delivery.enable(using: store)
+        XCTAssertTrue(repeated)
+        XCTAssertTrue(store.registrations.isEmpty)
+    }
+
+    @MainActor
+    func testStoppedObserversCannotBeRevivedByLateRegistrationSuccess() async {
+        let store = TestDeliveryStore()
+        let delivery = BackgroundDelivery()
+        delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        store.duringRegistration = { _ in delivery.stopObservers(using: store) }
+        let success = await delivery.enable(using: store)
+        XCTAssertFalse(success)
+        XCTAssertEqual(store.registrations.count, 1)
+        XCTAssertEqual(store.stops, 3)
+        delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        let restored = await delivery.enable(using: store)
+        XCTAssertTrue(restored)
+        XCTAssertEqual(store.registrations.count, 4)
+    }
+
+    @MainActor
+    func testObserverInstallationAndRegistrationRetryOnlyFailedAndNewlyEligibleTypes() async {
+        let store = TestDeliveryStore()
+        let delivery = BackgroundDelivery()
+        let sleep = HealthMetric.sleep.id
+        let pulse = HKQuantityTypeIdentifier.heartRate.rawValue
+        let oxygen = HKQuantityTypeIdentifier.oxygenSaturation.rawValue
+        store.pendingReadIDs = [sleep]
+        store.failures = [pulse]
+        delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        let partial = await delivery.enable(using: store)
+        XCTAssertFalse(partial)
+        XCTAssertEqual(store.starts, 2)
+        XCTAssertEqual(Set(store.registrations), [pulse, oxygen])
+        store.failures = []
+        store.registrations = []
+        delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        let retried = await delivery.enable(using: store)
+        XCTAssertTrue(retried)
+        XCTAssertEqual(store.registrations, [pulse])
+        XCTAssertEqual(store.starts, 2)
+        store.pendingReadIDs = [oxygen]
+        store.registrations = []
+        delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        let changed = await delivery.enable(using: store)
+        XCTAssertTrue(changed)
+        XCTAssertEqual(store.stops, 1)
+        XCTAssertEqual(store.starts, 3)
+        XCTAssertEqual(store.registrations, [sleep])
+        delivery.stopObservers(using: store)
+        XCTAssertEqual(store.stops, 3)
+        let stopped = await delivery.enable(using: store)
+        XCTAssertFalse(stopped)
+    }
+
+    @MainActor
+    func testOptOutStopsObserversEvenIfSystemDisableNeedsRetry() async {
+        let store = TestDeliveryStore()
+        let delivery = BackgroundDelivery()
+        delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        let enabled = await delivery.enable(using: store)
+        XCTAssertTrue(enabled)
+        store.failures = [HealthMetric.sleep.id]
+        let disabled = await delivery.disable(using: store)
+        XCTAssertFalse(disabled)
+        XCTAssertEqual(store.stops, 3)
+        XCTAssertEqual(Set(store.removals), Set(DeliveryTargets.all.map(\.id)))
+        store.failures = []
+        store.removals = []
+        let retried = await delivery.disable(using: store)
+        XCTAssertTrue(retried)
+        XCTAssertEqual(store.removals.count, 3)
+        XCTAssertEqual(store.stops, 3)
+        XCTAssertEqual(store.starts, 3)
+    }
+
+    func testColdLaunchWaitsForStatusAndInstallsOnlyRecheckedTypes() {
+        func plan(_ status: ReadAuthorization) -> ObserverRestoration {
+            ObserverRestoration(status: status, enabled: true, startedIn: 0, current: 0)
+        }
+        XCTAssertEqual(plan(ReadAuthorization(access: .checking)), .retry)
+        XCTAssertEqual(plan(ReadAuthorization(access: .failed)), .retry)
+        XCTAssertEqual(plan(ReadAuthorization(access: .unavailable)), .stop)
+        XCTAssertEqual(plan(ReadAuthorization(access: .needsRequest)), .stop)
+        let pending = HealthMetric.sleep.id
+        let checked = ReadAuthorization(access: .requested, pending: [pending])
+        guard case .install(let identifiers) = plan(checked) else { return XCTFail("应只恢复已询问类型") }
+        let targets = DeliveryTargets(pendingReadIDs: identifiers)
+        XCTAssertEqual(targets.eligible.count, 2)
+        XCTAssertFalse(targets.eligible.contains { $0.id == pending })
+        XCTAssertEqual(plan(ReadAuthorization(access: .requested)), .install([]))
+    }
+
+    func testLateLaunchPermissionCheckCannotOverrideRefreshOrOptOut() {
+        for access in [HealthAccess.requested, .failed, .needsRequest] {
+            let status = ReadAuthorization(access: access)
+            XCTAssertEqual(ObserverRestoration(status: status, enabled: false, startedIn: 1, current: 1), .ignore)
+            XCTAssertEqual(ObserverRestoration(status: status, enabled: true, startedIn: 1, current: 2), .ignore)
+        }
+    }
+
     func testNewPermissionDoesNotBlockPreviouslyRequestedTypes() {
         let sleep = HealthMetric.sleep.id
         let pulse = HKQuantityTypeIdentifier.heartRate.rawValue

@@ -140,7 +140,10 @@ struct TodayCards {
         guard metric.id != HKQuantityTypeIdentifier.vo2Max.rawValue, access == .requested else { return nil }
         guard let dashboard = readings.dashboard else { return "正在读取趋势…" }
         if dashboard.failedHistory.contains(metric.id) { return "趋势读取失败，请下拉重试" }
-        if metric.id == HKQuantityTypeIdentifier.oxygenSaturation.rawValue { return nil }
+        if metric.id == HKQuantityTypeIdentifier.oxygenSaturation.rawValue {
+            guard readings.snapshots[metric.id]?.latest.hasValue == true else { return nil }
+            return dashboard.history[metric.id]?.baseline == nil ? "最新值 · 暂无此前 28 天常态" : "最新值 · 此前 28 天常态"
+        }
         return dashboard.history[metric.id]?.hasWeekData == true ? nil : "近 7 天暂无记录"
     }
 

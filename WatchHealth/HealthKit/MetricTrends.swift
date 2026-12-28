@@ -2,6 +2,14 @@ import Foundation
 import HealthKit
 
 enum DailyBuckets {
+    static func recordingPoints(startDates: [Date], days: [Date], calendar: Calendar) -> [MetricTrend.Point] {
+        let grouped = Dictionary(grouping: startDates) { calendar.startOfDay(for: $0) }
+        return days.compactMap { day in
+            guard let count = grouped[day]?.count else { return nil }
+            return MetricTrend.Point(day: day, value: Double(count), minimum: nil, maximum: nil, series: 0)
+        }
+    }
+
     static func anchor(in days: [Date], calendar: Calendar) -> Date? {
         days.first { day in
             let parts = calendar.dateComponents([.hour, .minute, .second], from: day)
@@ -44,17 +52,13 @@ extension HealthKitManager {
                 label = "次"
                 let predicate = HKQuery.predicateForSamples(withStart: first, end: now, options: .strictStartDate)
                 let recordings = try await samples(of: metric.sampleType, matching: predicate)
-                let grouped = Dictionary(grouping: recordings) { calendar.startOfDay(for: $0.startDate) }
-                points = days.compactMap { day in
-                    guard let count = grouped[day]?.count else { return nil }
-                    return MetricTrend.Point(day: day, value: Double(count), minimum: nil, maximum: nil, series: 0)
-                }
+                points = DailyBuckets.recordingPoints(startDates: recordings.map(\.startDate), days: days, calendar: calendar)
             case .sleep:
                 return nil
             }
 
             guard !points.isEmpty else { return nil }
-            return MetricTrend(aggregation: aggregation, unit: label, domain: first...tomorrow, points: points)
+            return MetricTrend(aggregation: aggregation, unit: label, domain: first...tomorrow, days: days, points: points)
         }
     }
 

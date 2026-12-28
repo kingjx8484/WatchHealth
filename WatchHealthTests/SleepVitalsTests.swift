@@ -14,6 +14,35 @@ final class SleepVitalsTests: XCTestCase {
         ], within: DateInterval(start: date(start - 60), end: date(start + 180)))
     }
 
+    func testVitalQueryTypesAndUnitsMatchTheReadOnlyCatalog() throws {
+        let identifiers = Set(SleepVital.allCases.map { $0.identifier.rawValue })
+        XCTAssertEqual(identifiers.count, 5)
+        for vital in SleepVital.allCases {
+            let metric = try XCTUnwrap(HealthMetric.bodyMetrics.first { $0.id == vital.identifier.rawValue })
+            guard case .quantity(let type, let unit) = metric.source else { return XCTFail("体征须使用数值采样") }
+            XCTAssertTrue(HealthKitManager.dashboardReadTypes.contains(type))
+            XCTAssertEqual(unit, vital.unit)
+        }
+    }
+
+    func testPendingVitalExcludesOldValuesAndDoesNotMaskOtherFailures() {
+        let readings = [TimedReading(date: date(1), value: 48)]
+        let waiting: Set<String> = [HKQuantityTypeIdentifier.heartRate.rawValue]
+        let results: [SleepVital: QueryResult<[TimedReading]>] = [.pulse: .value(readings), .variability: .value(readings)]
+        let partial = SleepVitals(newestFirst: [night(0)], results: results, pendingReadIDs: waiting)
+        XCTAssertEqual(partial.conclusion, .pending)
+        XCTAssertEqual(partial.status(for: .pulse), "待授权")
+        XCTAssertNil(partial.comparisons[.pulse]?.value)
+        XCTAssertEqual(partial.comparisons[.variability]?.value, 48)
+        XCTAssertEqual(partial.status(for: .variability), "积累中")
+        let failed = SleepVitals(newestFirst: [night(0)], results: [.pulse: .failed, .wrist: .failed], pendingReadIDs: waiting)
+        XCTAssertEqual(failed.failed, [.wrist])
+        XCTAssertEqual(failed.conclusion, .failed)
+        XCTAssertEqual(failed.status(for: .wrist), "读取失败")
+        XCTAssertEqual(failed.status(for: .oxygen), "暂无")
+        XCTAssertEqual(SleepEvidence.links(mode: .night, hasScore: false, conclusion: failed.conclusion), [.vitals])
+    }
+
     func testActualSleepMediansRejectAwakeGapsAndScaleOxygenOnce() {
         let readings: [TimedReading] = [
             .init(date: date(120), value: 0.1), .init(date: date(20), value: 0.3),

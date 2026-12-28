@@ -23,6 +23,52 @@ final class SleepInsightsTests: XCTestCase {
         SleepSummary(segments: segments, within: DateInterval(start: date(-360), end: date(720)))
     }
 
+    func testPendingSleepDoesNotOpenTheEmptyHistoryOrHideUnrelatedReadableSleep() {
+        let sleep = HealthMetric.sleep.id
+        XCTAssertEqual(SleepAccess(access: .requested, pendingReadIDs: [sleep]), .pending)
+        XCTAssertEqual(SleepAccess(access: .requested, pendingReadIDs: [HealthMetric.ecg.id]), .readable)
+        for access in [HealthAccess.checking, .unavailable, .failed, .needsRequest] {
+            XCTAssertEqual(SleepAccess(access: access, pendingReadIDs: []), .hidden)
+            XCTAssertEqual(SleepAccess(access: access, pendingReadIDs: [sleep]), .hidden)
+        }
+    }
+
+    func testEmptyWindowCopyMatchesNoonAndEveningCutoffs() {
+        func message(_ mode: SleepMode, hour: Int, day: Date) -> String {
+            mode.windowDescription(for: day, at: date(hour * 60), calendar: calendar)
+        }
+        XCTAssertEqual(message(.night, hour: 8, day: midnight), "统计前一天 18:00 至目前的记录。")
+        for hour in [12, 18] {
+            XCTAssertEqual(message(.night, hour: hour, day: midnight), "统计前一天 18:00 至当天 12:00 的记录。")
+        }
+        XCTAssertEqual(message(.night, hour: 8, day: date(-1440)), "统计前一天 18:00 至当天 12:00 的记录。")
+        XCTAssertTrue(message(.nap, hour: 8, day: midnight).contains("开始"))
+        XCTAssertTrue(message(.nap, hour: 14, day: midnight).contains("目前"))
+        XCTAssertTrue(message(.nap, hour: 18, day: midnight).contains("18:00"))
+    }
+
+    func testAwakeDifferencesRemainNeutralAndOtherStagesUseDisplayedSign() {
+        for stage in SleepSummary.stages {
+            func tone(_ seconds: Double?) -> SleepStages.Portion.Tone {
+                SleepStages.Portion(stage: stage, seconds: 120, share: 0.5, displayPercent: 50,
+                                    meanSeconds: seconds).differenceTone
+            }
+            XCTAssertEqual(tone(nil), .neutral)
+            XCTAssertEqual(tone(120), .neutral)
+            XCTAssertEqual(tone(119), .neutral)
+            XCTAssertEqual(tone(60), stage == .awake ? .neutral : .increased)
+            XCTAssertEqual(tone(180), stage == .awake ? .neutral : .decreased)
+        }
+    }
+
+    func testSleepHeaderOffersOnlyAvailableEvidenceForCurrentMode() {
+        XCTAssertEqual(SleepEvidence.links(mode: .nap, hasScore: true, conclusion: .stable), [])
+        XCTAssertEqual(SleepEvidence.links(mode: .night, hasScore: false, conclusion: nil), [])
+        XCTAssertEqual(SleepEvidence.links(mode: .night, hasScore: true, conclusion: nil), [.score])
+        XCTAssertEqual(SleepEvidence.links(mode: .night, hasScore: false, conclusion: .insufficient), [.vitals])
+        XCTAssertEqual(SleepEvidence.links(mode: .night, hasScore: true, conclusion: .deviation), [.score, .vitals])
+    }
+
     func testNightAndNapPartitionAtNoonAndNeverReadFutureDays() throws {
         let now = date(850)
         let nights = SleepMode.night.windows(for: midnight, at: now, calendar: calendar)

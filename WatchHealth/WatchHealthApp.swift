@@ -25,7 +25,7 @@ final class WatchHealthDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         try? FileManager.default.removeItem(at: ExportFile.directory)
-        home.restoreObservers()
+        Task { await home.retryPendingSyncs() }
         return true
     }
 

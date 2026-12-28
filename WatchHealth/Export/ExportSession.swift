@@ -49,11 +49,17 @@ final class ExportSession {
         scheduleCleanup(for: file.id)
     }
 
-    func beginSharing(id: URL) {
-        guard let file = prepared, file.id == id else { return }
+    @discardableResult
+    func beginSharing(id: URL) -> Bool {
+        guard let file = prepared, file.id == id else { return false }
+        guard file.isReadable else {
+            discardPrepared()
+            return false
+        }
         sharing = file
         prepared = nil
         scheduleCleanup(for: id)
+        return true
     }
 
     func discardPrepared() {

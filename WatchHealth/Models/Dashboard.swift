@@ -29,6 +29,14 @@ struct MetricHistory: Sendable {
     let baseline: Double?
     var hasWeekData: Bool { week.contains { $0 != nil } }
 
+    func weekSummary(for metric: HealthMetric) -> String? {
+        let values = week.compactMap { $0 }
+        guard case .quantity(_, let unit) = metric.source,
+              let latest = values.last, let low = values.min(), let high = values.max() else { return nil }
+        let range = "\(MetricFormatter.trendNumber(low)) 至 \(MetricFormatter.trendNumber(high))"
+        return "近 7 天有 \(values.count) 天记录，最近日均值 \(MetricFormatter.trendNumber(latest)) \(unit.displayName)，范围 \(range) \(unit.displayName)"
+    }
+
     init(points: [MetricTrend.Point], at now: Date, calendar: Calendar, positiveOnly: Bool = false) {
         let today = calendar.startOfDay(for: now)
         var daily: [Date: [Double]] = [:]

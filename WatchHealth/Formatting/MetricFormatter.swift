@@ -16,27 +16,49 @@ enum MetricFormatter {
         return "较基线 " + (displayed > 0 ? "+" : "") + number(displayed, digits: 1) + unit
     }
 
+    static func trendNumber(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return "—" }
+        if value == 0 { return "0" }
+        let text = number(value, digits: 2)
+        guard text == "0" || text == "-0" else { return text }
+        return value > 0 ? "不足 0.01" : "大于 -0.01"
+    }
+
+    static func medianDifference(_ delta: Double, unit: String) -> String {
+        if delta == 0 { return "与本期中位数相同" }
+        let direction = delta > 0 ? "高于" : "低于"
+        return "\(direction)本期中位数 \(trendNumber(abs(delta))) \(unit)"
+    }
+
+    static func recordingEndLabel(start: Date, end: Date, calendar: Calendar = .current) -> String? {
+        guard !calendar.isDate(start, inSameDayAs: end) else { return nil }
+        return "结束：" + sampleTime(end, includingSeconds: true)
+    }
+
     static func progressValue(_ progress: GoalProgress, digits: Int = 0) -> String {
         guard let value = progress.value else { return "—" }
-        let text = number(value, digits: digits)
-        if value < progress.goal, text == number(progress.goal, digits: digits) {
+        let precision = min(15, max(0, digits))
+        let text = number(value, digits: precision)
+        if value > 0 && text == "0" {
+            return "不足" + number(pow(0.1, Double(precision)), digits: precision)
+        }
+        if value < progress.goal, text == number(progress.goal, digits: precision) {
             return "不足" + text
         }
         return text
-    }
-
-    static func sleepHours(_ hours: Double?, digits: Int) -> String {
-        let text = number(hours, digits: digits)
-        guard let hours, hours > 0, text == "0" else { return text }
-        return "不足" + number(pow(0.1, Double(digits)), digits: digits)
     }
 
     static func activityGoal(_ progress: GoalProgress, unit: String) -> String {
         guard DashboardMath.positive(progress.goal) != nil, !progress.isReference || progress.value != nil else {
             return "\(unit) · 目标 —"
         }
-        let label = progress.isReference ? "参考目标 " : ""
+        let label = progress.isReference ? "参考目标 " : "系统目标 "
         return "/ \(label)\(number(progress.goal)) \(unit)"
+    }
+
+    static func habitGoal(_ progress: GoalProgress, unit: String, personal: Bool) -> String {
+        let label = personal ? "个人目标" : "固定目标"
+        return "\(label) \(number(progress.goal, digits: 1))\(unit)"
     }
 
     static func value(_ value: MetricValue) -> (main: String, detail: String) {
@@ -49,6 +71,7 @@ enum MetricFormatter {
             default: digits = 1
             }
             let scaled = unit.displayValue(number)
+            if unit == .minutes { return (trendNumber(scaled), unit.displayName) }
             return (Self.number(scaled, digits: digits), unit.displayName)
         case .sleepStage(let stage, let seconds):
             return (sleepStage(stage), duration(seconds))

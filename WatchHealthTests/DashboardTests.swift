@@ -37,7 +37,9 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(vitals.comparisons[.pulse]?.value, 52)
         XCTAssertEqual(vitals.comparisons[.wrist]?.value, 36)
         XCTAssertEqual(vitals.failed, [.variability])
-        XCTAssertEqual(vitals.conclusion, .insufficient)
+        XCTAssertEqual(vitals.conclusion, .failed)
+        XCTAssertEqual(vitals.status(for: .variability), "读取失败")
+        XCTAssertEqual(vitals.status(for: .oxygen), "暂无")
     }
 
     func testSummaryMoveModeSelectsMatchingMeasurementAndGoal() {
@@ -76,7 +78,9 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(MetricFormatter.activityGoal(fallback.exercise, unit: "分钟").contains("参考目标"))
         XCTAssertTrue(MetricFormatter.activityGoal(fallback.stand, unit: "小时").contains("参考目标"))
         let system = ActivityReadings(minutes: 10, minuteGoal: 30).rings(energy: nil, exercise: nil)
-        XCTAssertEqual(MetricFormatter.activityGoal(system.exercise, unit: "分钟"), "/ 30 分钟")
+        XCTAssertEqual(MetricFormatter.activityGoal(system.exercise, unit: "分钟"), "/ 系统目标 30 分钟")
+        XCTAssertEqual(MetricFormatter.habitGoal(GoalProgress(10, goal: 45), unit: "分", personal: true), "个人目标 45分")
+        XCTAssertEqual(MetricFormatter.habitGoal(GoalProgress(0, goal: 1), unit: "分", personal: false), "固定目标 1分")
         let timed = ActivityReadings(usesMoveTime: true, moveMinutes: 10).rings(energy: 300, exercise: nil)
         XCTAssertNil(timed.move.fraction)
         XCTAssertEqual(MetricFormatter.activityGoal(timed.move, unit: "分钟"), "分钟 · 目标 —")

@@ -8,9 +8,12 @@ struct ECGRecordRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(MetricFormatter.sampleTime(recording.startDate, includingSeconds: true))
+            Text("开始：\(MetricFormatter.sampleTime(recording.startDate, includingSeconds: true))")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            if let end = MetricFormatter.recordingEndLabel(start: recording.startDate, end: recording.endDate) {
+                Text(end).font(.subheadline).foregroundStyle(.secondary)
+            }
             Text(MetricFormatter.ecgClassification(recording.classification))
                 .font(.headline)
             Text("平均心率：\(MetricFormatter.ecgHeartRate(recording))")

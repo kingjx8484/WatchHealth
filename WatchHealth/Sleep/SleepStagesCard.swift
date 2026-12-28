@@ -9,6 +9,14 @@ private extension SleepStages.Portion {
         }
     }
 
+    var differenceColor: Color {
+        switch differenceTone {
+        case .neutral: return HealthStyle.muted
+        case .increased: return HealthStyle.teal
+        case .decreased: return HealthStyle.rose
+        }
+    }
+
     var color: Color {
         switch stage {
         case .awake: return HealthStyle.amber
@@ -91,7 +99,7 @@ struct SleepStagesCard: View {
                     let sign = delta > 0 ? "+" : ""
                     let number = MetricFormatter.number(delta == 0 ? 0 : delta)
                     Text("较均值 \(sign)\(number) 分钟")
-                        .foregroundStyle(delta == 0 ? HealthStyle.muted : (delta > 0 ? HealthStyle.teal : HealthStyle.rose))
+                        .foregroundStyle(portion.differenceColor)
                 } else {
                     Text("较均值 —").foregroundStyle(HealthStyle.muted)
                 }

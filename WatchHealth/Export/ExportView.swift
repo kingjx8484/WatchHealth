@@ -111,12 +111,11 @@ struct ExportView: View {
             defer { job = nil }
             let readable = await manager.canShare(file)
             guard !Task.isCancelled, home.exports.prepared?.id == file.id else { return }
-            guard readable, request == self.request else {
+            guard readable, request == self.request, home.exports.beginSharing(id: file.id) else {
                 clearFile()
                 message = "无法确认文件中的记录仍可读取，请刷新后重新导出。"
                 return
             }
-            home.exports.beginSharing(id: file.id)
         }
     }
 

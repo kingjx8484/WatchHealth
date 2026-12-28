@@ -16,7 +16,23 @@ enum DeliveryRetry: String {
     }
 }
 
-struct DeliveryTargets {
+enum ObserverRestoration: Equatable {
+    case ignore, stop, retry, install(Set<String>)
+
+    init(status: ReadAuthorization, enabled: Bool, startedIn: Int, current: Int) {
+        guard enabled, startedIn == current else {
+            self = .ignore
+            return
+        }
+        switch status.access {
+        case .requested: self = .install(status.pending)
+        case .needsRequest, .unavailable: self = .stop
+        case .checking, .failed: self = .retry
+        }
+    }
+}
+
+struct DeliveryTargets: Equatable {
     static let all: [HealthMetric] = {
         let ids: Set<String> = [
             HKQuantityTypeIdentifier.heartRate.rawValue,
@@ -25,10 +41,11 @@ struct DeliveryTargets {
         ]
         return HealthMetric.all.filter { ids.contains($0.id) }
     }()
-    let eligible: [HealthMetric]
+    private let pending: Set<String>
+    var eligible: [HealthMetric] { Self.all.filter { !pending.contains($0.id) } }
 
     init(pendingReadIDs: Set<String>) {
-        eligible = Self.all.filter { !pendingReadIDs.contains($0.id) }
+        pending = pendingReadIDs.intersection(Self.all.map(\.id))
     }
 
     func isComplete(observed: Set<String>, enabled: Set<String>) -> Bool {
@@ -43,19 +60,41 @@ struct DeliveryTargets {
 }
 
 @MainActor
+protocol DeliveryStore: Sendable {
+    var pendingReadIDs: Set<String> { get }
+    func startObserver(_ query: HKObserverQuery)
+    func stopObserver(_ query: HKObserverQuery)
+    func setDelivery(_ enabled: Bool, for metric: HealthMetric) async throws
+}
+
+extension HealthKitManager: DeliveryStore {
+    func startObserver(_ query: HKObserverQuery) { store.execute(query) }
+    func stopObserver(_ query: HKObserverQuery) { store.stop(query) }
+
+    func setDelivery(_ enabled: Bool, for metric: HealthMetric) async throws {
+        if enabled {
+            try await store.enableBackgroundDelivery(for: metric.sampleType, frequency: .immediate)
+        } else {
+            try await store.disableBackgroundDelivery(for: metric.sampleType)
+        }
+    }
+}
+
+@MainActor
 final class BackgroundDelivery {
     private var observers: [String: HKObserverQuery] = [:]
     private var enabled: Set<String> = []
+    private var installedTargets: DeliveryTargets?
 
     func install(
-        using manager: HealthKitManager,
+        using manager: any DeliveryStore,
         onFailure: @escaping @MainActor @Sendable (HealthMetric) -> Void,
         onUpdate: @escaping @MainActor @Sendable (HealthMetric) async -> Void
     ) {
-        let store = manager.store
         let targets = DeliveryTargets(pendingReadIDs: manager.pendingReadIDs)
+        installedTargets = targets
         for identifier in manager.pendingReadIDs {
-            if let query = observers.removeValue(forKey: identifier) { manager.store.stop(query) }
+            if let query = observers.removeValue(forKey: identifier) { manager.stopObserver(query) }
             enabled.remove(identifier)
         }
         for metric in targets.eligible where observers[metric.id] == nil {
@@ -64,7 +103,7 @@ final class BackgroundDelivery {
                     defer { complete() }
                     guard let self, self.observers[metric.id] === query else { return }
                     if error != nil {
-                        store.stop(query)
+                        manager.stopObserver(query)
                         self.observers[metric.id] = nil
                         self.enabled.remove(metric.id)
                         onFailure(metric)
@@ -74,33 +113,43 @@ final class BackgroundDelivery {
                 }
             }
             observers[metric.id] = query
-            store.execute(query)
+            manager.startObserver(query)
         }
     }
 
-    func enable(using manager: HealthKitManager) async -> Bool {
-        let targets = DeliveryTargets(pendingReadIDs: manager.pendingReadIDs)
-        for metric in targets.eligible where !enabled.contains(metric.id) {
-            guard let observer = observers[metric.id] else { continue }
-            do {
-                try await manager.store.enableBackgroundDelivery(for: metric.sampleType, frequency: .immediate)
-                guard observers[metric.id] === observer else { continue }
-                enabled.insert(metric.id)
-            } catch {
-                continue
+    func enable(using manager: any DeliveryStore) async -> Bool {
+        while let targets = installedTargets {
+            for metric in targets.eligible where !enabled.contains(metric.id) {
+                guard targets == installedTargets else { break }
+                guard let observer = observers[metric.id] else { continue }
+                do {
+                    try await manager.setDelivery(true, for: metric)
+                    guard observers[metric.id] === observer else { continue }
+                    enabled.insert(metric.id)
+                } catch {
+                    continue
+                }
+            }
+            if targets == installedTargets {
+                return targets.isComplete(observed: Set(observers.keys), enabled: enabled)
             }
         }
-        return targets.isComplete(observed: Set(observers.keys), enabled: enabled)
+        return false
     }
 
-    func disable(using manager: HealthKitManager) async -> Bool {
-        for query in observers.values { manager.store.stop(query) }
+    func stopObservers(using manager: any DeliveryStore) {
+        installedTargets = nil
+        for query in observers.values { manager.stopObserver(query) }
         observers.removeAll()
         enabled.removeAll()
+    }
+
+    func disable(using manager: any DeliveryStore) async -> Bool {
+        stopObservers(using: manager)
         var success = true
         for metric in DeliveryTargets.all {
             do {
-                try await manager.store.disableBackgroundDelivery(for: metric.sampleType)
+                try await manager.setDelivery(false, for: metric)
             } catch {
                 success = false
             }

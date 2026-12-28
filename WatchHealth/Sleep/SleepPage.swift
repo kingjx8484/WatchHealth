@@ -16,19 +16,33 @@ struct SleepPage: View {
     @State private var boundary: (report: ReportRequest, failed: Bool)?
     @State private var loaded: (request: Request, result: QueryResult<SleepData>)?
     @State private var loadedVitals: (request: Request, value: SleepVitals)?
+    @State private var scoreExpanded = false
+
+    private var sleepAccess: SleepAccess {
+        guard let manager = home.manager else { return .hidden }
+        return SleepAccess(access: home.access, pendingReadIDs: manager.pendingReadIDs)
+    }
 
     private func currentRequest(at now: Date, calendar: Calendar, scope: ReportVersions.Scope = .sleep) -> Request {
-        Request(report: home.reportRequest(active: scenePhase == .active, at: now, calendar: calendar, scope: scope),
-                day: selection.day(at: now, calendar: calendar), mode: mode)
+        let active = scenePhase == .active && sleepAccess == .readable
+        return Request(report: home.reportRequest(active: active, at: now, calendar: calendar, scope: scope),
+                       day: selection.day(at: now, calendar: calendar), mode: mode)
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            page(proxy)
+        }
+    }
+
+    @ViewBuilder
+    private func page(_ proxy: ScrollViewProxy) -> some View {
         let now = Date()
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         let request = currentRequest(at: now, calendar: calendar)
         let response: QueryResult<SleepData>? = loaded?.request == request ? loaded?.result : nil
-        let data = value(response)
+        let data = response?.payload
         let stages = data?.stages
         let goal = home.goals.values.sleep
         let score = data?.score(goal: goal, calendar: calendar)
@@ -40,12 +54,18 @@ struct SleepPage: View {
             SleepHeader(mode: $mode, selection: $selection, date: request.day, today: today,
                         historyReady: historyReady,
                         stages: stages, score: score, scoreCaption: SleepScore.caption(for: response, mode: mode),
-                        conclusion: vitals?.conclusion)
+                        conclusion: vitals?.conclusion) { target in
+                if target == .score { scoreExpanded = true }
+                withAnimation { proxy.scrollTo(target, anchor: .top) }
+            }
         } content: {
             if home.needsAccessGuide || home.readings.snapshots[HealthMetric.sleep.id]?.hasReadableData == false {
                 HealthAccessPanel()
             }
-            if home.access == .requested, home.manager != nil {
+            if sleepAccess == .pending {
+                Text("睡眠记录待授权。选择读取项目后，可查看睡眠分期、参考分和睡眠债。")
+                    .font(.subheadline).foregroundStyle(HealthStyle.muted)
+            } else if sleepAccess == .readable {
                 if boundary?.report == request.report, boundary?.failed == true {
                     Text("暂时无法确定最早睡眠日期，请下拉重试。")
                         .font(.footnote).foregroundStyle(HealthStyle.muted)
@@ -56,7 +76,7 @@ struct SleepPage: View {
                     }
                     SleepStagesCard(stages: stages, mode: mode)
                 } else {
-                    emptyCard(response)
+                    emptyCard(response, day: request.day, now: now, calendar: calendar)
                 }
                 if mode == .night {
                     if stages?.summary.isOngoing == true {
@@ -67,9 +87,11 @@ struct SleepPage: View {
                                                        today: today, calendar: calendar)
                         SleepDebtCard(goalMinutes: home.goals.binding(for: .sleep), summary: summary)
                     }
-                    if let score { SleepScoreCard(score: score, goal: goal) }
+                    if let score {
+                        SleepScoreCard(score: score, goal: goal, expanded: $scoreExpanded).id(SleepEvidence.score)
+                    }
                     if let vitals {
-                        SleepVitalsCard(vitals: vitals)
+                        SleepVitalsCard(vitals: vitals).id(SleepEvidence.vitals)
                     } else if vitalRequest != nil {
                         ProgressView("正在读取生命体征…")
                     }
@@ -79,6 +101,7 @@ struct SleepPage: View {
             }
         }
         .foregroundStyle(HealthStyle.ink)
+        .onChange(of: request.day) { scoreExpanded = false }
         .refreshable { await home.refresh() }
         .task { await home.refreshIfDayChanged() }
         .task(id: request.report) { await loadBoundary(for: request.report) }
@@ -121,12 +144,7 @@ struct SleepPage: View {
         loadedVitals = (vitalRequest, readings)
     }
 
-    private func value(_ result: QueryResult<SleepData>?) -> SleepData? {
-        if case .some(.value(let data)) = result { return data }
-        return nil
-    }
-
-    private func emptyCard(_ result: QueryResult<SleepData>?) -> some View {
+    private func emptyCard(_ result: QueryResult<SleepData>?, day: Date, now: Date, calendar: Calendar) -> some View {
         HealthCard {
             VStack(alignment: .leading, spacing: 12) {
                 CardHeading(title: mode.rawValue, symbol: mode == .night ? "moon.fill" : "sun.max.fill", color: HealthStyle.purple)
@@ -136,8 +154,8 @@ struct SleepPage: View {
                 case .some(.failed):
                     Text("睡眠记录读取失败，请解锁设备后下拉重试。")
                 default:
-                    Text(mode.emptyMessage(hasUnstagedSleep: value(result)?.hasUnstagedSleep == true))
-                    Text(mode == .night ? "统计前一天 18:00 到当天 12:00 的记录。" : "小憩统计当天 12:00 到 18:00 的睡眠，不计入夜间评分。")
+                    Text(mode.emptyMessage(hasUnstagedSleep: result?.payload?.hasUnstagedSleep == true))
+                    Text(mode.windowDescription(for: day, at: now, calendar: calendar))
                     Text("如果已有记录，请在“健康”中检查读取权限。")
                 }
             }
@@ -157,12 +175,14 @@ private struct SleepHeader: View {
     let score: SleepScore?
     let scoreCaption: String?
     let conclusion: SleepVitals.Conclusion?
+    let showEvidence: (SleepEvidence) -> Void
 
     private var isToday: Bool { date == today }
     private var isNight: Bool { mode == .night }
     private var lavender: Color { Color(red: 0.83, green: 0.79, blue: 1) }
 
     var body: some View {
+        let links = SleepEvidence.links(mode: mode, hasScore: score != nil, conclusion: conclusion)
         let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14)) : AnyLayout(HStackLayout(spacing: 12))
         VStack(alignment: .leading, spacing: 16) {
             layout {
@@ -182,10 +202,8 @@ private struct SleepHeader: View {
                     let badges = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
                     badges {
                         StatusBadge(title: periodLabel, color: .white)
-                        if isNight, conclusion == .stable {
-                            StatusBadge(title: "体征平稳", color: HealthStyle.mint)
-                        } else if isNight, conclusion == .deviation {
-                            StatusBadge(title: "体征有偏离", color: Color(red: 1, green: 0.85, blue: 0.64))
+                        if links.contains(.vitals), let conclusion {
+                            vitalsLink(conclusion)
                         }
                     }
                     .minimumScaleFactor(0.75)
@@ -211,13 +229,20 @@ private struct SleepHeader: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if isNight {
                     VStack(spacing: 10) {
-                        if typeSize.isAccessibilitySize {
-                            ReadingLine(value: score.map { String($0.total) } ?? "—", unit: "睡眠参考分",
-                                        font: .largeTitle.bold(), unitFont: .headline, unitColor: lavender)
+                        if links.contains(.score) {
+                            Button { showEvidence(.score) } label: {
+                                VStack(spacing: 8) {
+                                    scoreDisplay
+                                    if let scoreCaption {
+                                        Label("查看\(scoreCaption)", systemImage: "chevron.down").font(.caption)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
                         } else {
-                            scoreRing
+                            scoreDisplay
                         }
-                        if let scoreCaption {
+                        if !links.contains(.score), let scoreCaption {
                             Text(scoreCaption).font(.caption).foregroundStyle(lavender)
                                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                         }
@@ -230,6 +255,33 @@ private struct SleepHeader: View {
                 }
             }
             .padding(.vertical, 5)
+        }
+    }
+
+    private func vitalsLink(_ result: SleepVitals.Conclusion) -> some View {
+        let color: Color
+        switch result {
+        case .stable: color = HealthStyle.mint
+        case .deviation: color = Color(red: 1, green: 0.85, blue: 0.64)
+        case .insufficient, .failed, .pending: color = .white
+        }
+        return Button { showEvidence(.vitals) } label: {
+            HStack(spacing: 3) {
+                StatusBadge(title: "体征" + result.rawValue, color: color)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityHint("查看五项体征范围")
+    }
+
+    @ViewBuilder
+    private var scoreDisplay: some View {
+        if typeSize.isAccessibilitySize {
+            ReadingLine(value: score.map { String($0.total) } ?? "—", unit: "睡眠参考分",
+                        font: .largeTitle.bold(), unitFont: .headline, unitColor: lavender)
+        } else {
+            scoreRing
         }
     }
 

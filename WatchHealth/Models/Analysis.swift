@@ -2,8 +2,13 @@ import Foundation
 
 struct AnalysisSelection: Equatable, Sendable {
     static let gridTitle = "全部 \(AnalysisMetric.allCases.count) 项 · 本期中位数"
-    var period = TrendPeriod.week
-    var metric = AnalysisMetric.stress
+    var period = TrendPeriod.week {
+        didSet { if oldValue != period { dismissedNoticeDay = nil } }
+    }
+    var metric = AnalysisMetric.stress {
+        didSet { if oldValue != metric { dismissedNoticeDay = nil } }
+    }
+    var dismissedNoticeDay: Date?
     var gridExpanded = false
 
     mutating func selectFromGrid(_ option: AnalysisMetric) {
@@ -34,10 +39,6 @@ enum AnalysisMetric: String, CaseIterable, Sendable {
         }
     }
 
-    func number(_ value: Double?) -> String {
-        self == .sleep ? MetricFormatter.sleepHours(value, digits: 2) : MetricFormatter.number(value, digits: 1)
-    }
-
     var explanation: String {
         switch self {
         case .stress:
@@ -45,7 +46,7 @@ enum AnalysisMetric: String, CaseIterable, Sendable {
         case .variability: return "取每天心率变异性的平均值，单位为毫秒。"
         case .resting: return "取每天的静息心率平均值。"
         case .sleep: return "按起床日统计夜间实际睡眠，只计核心睡眠、深睡和快速眼动。"
-        case .exercise: return "按本地自然日累计锻炼时间。"
+        case .exercise: return "按本地自然日统计系统合并后的每日累计锻炼时间，不是单次训练列表。"
         case .daylight: return "按本地自然日累计日光照射时间。"
         }
     }
@@ -74,25 +75,47 @@ enum AnalysisMetric: String, CaseIterable, Sendable {
 }
 
 struct AnalysisTrend {
+    let metric: AnalysisMetric
+    let visibleHistory: AnalysisHistory?
     let days: [Date]
     let series: AnalysisSeries
+    let notice: AnalysisComparison?
     let rangeLabel: String?
     let message: String?
     let showsAccessGuide: Bool
+    let showsEmptyExerciseList: Bool
 
     var recordedLabel: String? { series.points.isEmpty ? nil : "已记录 \(series.points.count) 天" }
 
+    func readings(goals: DailyGoals) -> TrendReadings {
+        TrendReadings(days: days, points: series.points, unit: metric.unit,
+                      exerciseGoal: metric == .exercise ? goals[.exercise] : nil)
+    }
+
     init(selection: AnalysisSelection, history: AnalysisHistory?, access: HealthAccess, needsAccessGuide: Bool,
          at now: Date, calendar: Calendar) {
-        let visible = access == .requested ? history : nil
+        let visible = access == .requested && history?.isCurrent(at: now, calendar: calendar) == true ? history : nil
+        visibleHistory = visible
         let metric = selection.metric
+        self.metric = metric
         let period = selection.period
         let window = visible?.dates(in: period) ?? period.dates(endingAt: now, calendar: calendar)
         days = window
-        series = visible.map { selection.series(in: $0) } ?? AnalysisSeries(metric: metric, days: window, values: [:])
-        showsAccessGuide = needsAccessGuide || visible?.hasRecords(in: period) == false
+        let selected = visible.map { selection.series(in: $0) } ?? AnalysisSeries(metric: metric, days: window, values: [:])
+        series = selected
+        if let comparison = AnalysisComparison(metric: metric, series: selected), comparison.day == window.last,
+           comparison.day != selection.dismissedNoticeDay, comparison.meetsThreshold,
+           !(metric == .sleep && visible?.sleepOngoing == true) {
+            notice = comparison
+        } else {
+            notice = nil
+        }
+        let pending = visible?.pending.contains(metric) == true
+        showsAccessGuide = needsAccessGuide || pending || visible?.hasRecords(in: period) == false
+        showsEmptyExerciseList = metric == .exercise && !pending && visible?.failed.contains(metric) == false
+            && !window.isEmpty && selected.points.isEmpty
         rangeLabel = series.range.map { range in
-            "本期范围 \(metric.number(range.lowerBound)) – \(metric.number(range.upperBound)) \(metric.unit)"
+            "本期范围 \(MetricFormatter.trendNumber(range.lowerBound)) – \(MetricFormatter.trendNumber(range.upperBound)) \(metric.unit)"
         }
         if access == .checking || (access == .requested && visible == nil) {
             message = "正在读取近期记录…"
@@ -100,6 +123,8 @@ struct AnalysisTrend {
             message = "读取失败，请解锁设备后下拉重试。"
         } else if access != .requested {
             message = "获得读取权限后可查看趋势。"
+        } else if pending {
+            message = metric == .stress ? "心率变异性待授权，暂时无法计算压力分。" : "这项指标待授权，选择读取项目后可查看趋势。"
         } else if !series.points.isEmpty {
             message = nil
         } else if metric == .stress {
@@ -156,8 +181,22 @@ struct AnalysisSeries: Sendable {
 
 struct AnalysisHistory: Sendable {
     private let days: [Date]
+    private let timeZone: TimeZone
     private let values: [AnalysisMetric: [Date: Double]]
     let failed: Set<AnalysisMetric>
+    let pending: Set<AnalysisMetric>
+    let sleepOngoing: Bool
+    private let debtDurations: [TimeInterval?]
+
+    func isCurrent(at now: Date, calendar: Calendar) -> Bool {
+        now.timeIntervalSinceReferenceDate.isFinite && timeZone == calendar.timeZone
+            && days.last == calendar.startOfDay(for: now)
+    }
+
+    func debt(goal: SleepGoal) -> SleepDebt? {
+        guard !sleepOngoing, !failed.contains(.sleep), !pending.contains(.sleep) else { return nil }
+        return SleepDebt(newestFirst: debtDurations, goal: goal)
+    }
 
     func hasRecords(in period: TrendPeriod) -> Bool {
         let window = days.suffix(period.rawValue)
@@ -165,35 +204,51 @@ struct AnalysisHistory: Sendable {
     }
 
     init(at now: Date, calendar: Calendar, daily: [AnalysisMetric: [MetricTrend.Point]] = [:],
-         nights: [SleepSummary] = [], failed: Set<AnalysisMetric> = []) {
+         nights: [SleepSummary] = [], failed: Set<AnalysisMetric> = [], pending: Set<AnalysisMetric> = []) {
         let dates = TrendPeriod.month.dates(endingAt: now, calendar: calendar, precedingDays: RecoveryReport.historyDays)
+        timeZone = calendar.timeZone
         days = Array(dates.suffix(TrendPeriod.month.rawValue))
-        self.failed = failed.contains(.variability) ? failed.union([.stress]) : failed
+        let waiting = pending.contains(.variability) ? pending.union([.stress]) : pending
+        self.pending = waiting
+        self.failed = (failed.contains(.variability) ? failed.union([.stress]) : failed).subtracting(waiting)
         guard !dates.isEmpty else {
             values = [:]
+            sleepOngoing = false
+            debtDurations = []
             return
         }
+        let excluded = self.failed.union(waiting)
         var readings: [AnalysisMetric: [Date: Double]] = [:]
-        for metric in [AnalysisMetric.variability, .resting, .exercise, .daylight] {
+        for metric in [AnalysisMetric.variability, .resting, .exercise, .daylight] where !excluded.contains(metric) {
             for point in daily[metric] ?? [] {
                 guard point.day.timeIntervalSinceReferenceDate.isFinite, point.day <= now else { continue }
                 guard let value = metric.validReading(point.value) else { continue }
                 readings[metric, default: [:]][calendar.startOfDay(for: point.day)] = value
             }
         }
-        for night in nights where night.endDate.timeIntervalSinceReferenceDate.isFinite && night.endDate <= now {
+        var durations: [Date: TimeInterval] = [:]
+        var ongoing = false
+        for night in nights where !excluded.contains(.sleep) {
+            guard night.endDate.timeIntervalSinceReferenceDate.isFinite, night.endDate <= now else { continue }
             guard let seconds = night.recordedSleepDuration else { continue }
-            readings[.sleep, default: [:]][calendar.startOfDay(for: night.endDate)] = seconds / 3600
+            let wakeDay = calendar.startOfDay(for: night.endDate)
+            readings[.sleep, default: [:]][wakeDay] = seconds / 3600
+            if night.isOngoing {
+                if wakeDay == dates.last { ongoing = true }
+            } else {
+                durations[wakeDay] = seconds
+            }
         }
+        sleepOngoing = ongoing
+        debtDurations = dates.suffix(SleepDebt.windowNights).reversed().map { durations[$0] }
         var history: [Double?] = []
-        for date in dates {
+        for date in dates where !excluded.contains(.stress) {
             let variability = readings[.variability]?[date]
             if let score = AnalysisMetric.stressScore(variability: variability, previousDays: history) {
                 readings[.stress, default: [:]][date] = Double(score)
             }
             history.append(variability)
         }
-        for metric in self.failed { readings[metric] = nil }
         values = readings
     }
 

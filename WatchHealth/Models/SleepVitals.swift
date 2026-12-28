@@ -8,6 +8,16 @@ enum SleepVital: String, CaseIterable, Sendable {
     case oxygen = "血氧"
     case wrist = "腕温"
 
+    var identifier: HKQuantityTypeIdentifier {
+        switch self {
+        case .variability: return .heartRateVariabilitySDNN
+        case .pulse: return .heartRate
+        case .breathing: return .respiratoryRate
+        case .oxygen: return .oxygenSaturation
+        case .wrist: return .appleSleepingWristTemperature
+        }
+    }
+
     var unit: MetricUnit {
         switch self {
         case .variability: return .milliseconds
@@ -73,14 +83,34 @@ struct VitalComparison: Sendable {
 }
 
 struct SleepVitals: Sendable {
-    enum Conclusion: Equatable, Sendable { case stable, deviation, insufficient }
+    enum Conclusion: String, Sendable {
+        case stable = "平稳"
+        case deviation = "有偏离项"
+        case insufficient = "记录不足"
+        case failed = "读取失败"
+        case pending = "待授权"
+    }
     let comparisons: [SleepVital: VitalComparison]
     private(set) var failed: Set<SleepVital> = []
+    private(set) var pending: Set<SleepVital> = []
 
     var conclusion: Conclusion {
         let statuses = comparisons.values.compactMap(\.status)
         if statuses.contains(where: { $0 != .within }) { return .deviation }
+        if !failed.isEmpty { return .failed }
+        if !pending.isEmpty { return .pending }
         return statuses.count == SleepVital.allCases.count ? .stable : .insufficient
+    }
+
+    func status(for vital: SleepVital) -> String {
+        if pending.contains(vital) { return "待授权" }
+        if failed.contains(vital) { return "读取失败" }
+        switch comparisons[vital]?.status {
+        case .within: return "范围内"
+        case .above: return "偏高"
+        case .below: return "偏低"
+        case .none: return comparisons[vital]?.value == nil ? "暂无" : "积累中"
+        }
     }
 
     init(newestFirst nights: [SleepSummary] = [], samples: [SleepVital: [TimedReading]] = [:]) {
@@ -93,9 +123,13 @@ struct SleepVitals: Sendable {
         comparisons = results
     }
 
-    init(newestFirst nights: [SleepSummary], results: [SleepVital: QueryResult<[TimedReading]>]) {
-        self.init(newestFirst: nights, samples: results.compactMapValues(\.payload))
-        failed = Set(results.filter { $0.value.didFail }.keys)
+    init(newestFirst nights: [SleepSummary], results: [SleepVital: QueryResult<[TimedReading]>],
+         pendingReadIDs: Set<String> = []) {
+        let waiting = Set(SleepVital.allCases.filter { pendingReadIDs.contains($0.identifier.rawValue) })
+        let visible = results.filter { !waiting.contains($0.key) }
+        self.init(newestFirst: nights, samples: visible.compactMapValues(\.payload))
+        pending = waiting
+        failed = Set(visible.filter { $0.value.didFail }.keys)
     }
 }
 

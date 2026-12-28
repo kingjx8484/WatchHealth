@@ -228,11 +228,38 @@ final class TodayCardsTests: XCTestCase {
         }
     }
 
+    func testOxygenLatestAndTrendFailuresAreIndependentOfMissingBaseline() throws {
+        let identifier = HKQuantityTypeIdentifier.oxygenSaturation.rawValue
+        let metric = try XCTUnwrap(HealthMetric.bodyMetrics.first { $0.id == identifier })
+        let sample = MetricSample(id: UUID(), value: .quantity(0.97, .percent), endDate: now, sourceName: "模拟设备")
+        var data = readings(Dashboard(failedHistory: [identifier]))
+        data.snapshots[identifier] = MetricSnapshot(latest: .value(sample), today: .empty)
+        XCTAssertEqual(cards(data).historyMessage(for: metric), "趋势读取失败，请下拉重试")
+        XCTAssertEqual(cards(data).readings.snapshots[identifier]?.latest.payload?.id, sample.id)
+        data.dashboard = Dashboard()
+        XCTAssertEqual(cards(data).historyMessage(for: metric), "最新值 · 暂无此前 28 天常态")
+        let prior = MetricTrend.Point(day: day.start.addingTimeInterval(-1), value: 96, minimum: nil, maximum: nil, series: 0)
+        data.dashboard?.history[identifier] = MetricHistory(points: [prior], at: now, calendar: .current)
+        XCTAssertEqual(cards(data).historyMessage(for: metric), "最新值 · 此前 28 天常态")
+        data.snapshots[identifier] = MetricSnapshot(latest: .failed, today: .empty)
+        XCTAssertEqual(cards(data).metricPlaceholder(for: metric), "读取失败，请下拉重试")
+        XCTAssertNil(cards(data).historyMessage(for: metric))
+    }
+
+    func testMiniChartSummarySkipsMissingDaysAndUsesLastDailyValue() throws {
+        let metric = try XCTUnwrap(HealthMetric.bodyMetrics.first { $0.id == HKQuantityTypeIdentifier.heartRate.rawValue })
+        let points = [MetricTrend.Point(day: day.start.addingTimeInterval(-86401), value: 72, minimum: nil, maximum: nil, series: 0),
+                      MetricTrend.Point(day: day.start, value: 65, minimum: nil, maximum: nil, series: 1)]
+        let history = MetricHistory(points: points, at: now, calendar: .current)
+        XCTAssertEqual(history.weekSummary(for: metric), "近 7 天有 2 天记录，最近日均值 65 次/分，范围 65 至 72 次/分")
+        XCTAssertNil(MetricHistory(points: [], at: now, calendar: .current).weekSummary(for: metric))
+    }
+
     func testPositiveSleepDoesNotRoundToZeroHours() {
-        XCTAssertEqual(MetricFormatter.sleepHours(2.0 / 60, digits: 1), "不足0.1")
-        XCTAssertEqual(MetricFormatter.sleepHours(10.0 / 3600, digits: 2), "不足0.01")
-        XCTAssertEqual(MetricFormatter.sleepHours(7.5, digits: 2), "7.5")
-        XCTAssertEqual(MetricFormatter.sleepHours(nil, digits: 1), "—")
+        XCTAssertEqual(MetricFormatter.progressValue(GoalProgress(2.0 / 60, goal: 7), digits: 1), "不足0.1")
+        XCTAssertEqual(MetricFormatter.trendNumber(10.0 / 3600), "不足 0.01")
+        XCTAssertEqual(MetricFormatter.trendNumber(7.5), "7.5")
+        XCTAssertEqual(MetricFormatter.trendNumber(nil), "—")
         XCTAssertEqual(MetricFormatter.progressValue(GoalProgress(0, goal: 30)), "0")
         XCTAssertEqual(MetricFormatter.progressValue(GoalProgress(6.99, goal: 7), digits: 1), "不足7")
     }

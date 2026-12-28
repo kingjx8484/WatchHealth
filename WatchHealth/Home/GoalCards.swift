@@ -19,18 +19,17 @@ struct HabitsCard: View {
                     habit("步数", symbol: "figure.walk", progress: habits.steps, color: HealthStyle.teal, unit: "步")
                     habit("日光", symbol: "sun.max.fill", progress: habits.daylight, color: HealthStyle.amber, unit: "分")
                     habit("锻炼", symbol: "figure.run", progress: habits.exercise, color: HealthStyle.rose, unit: "分")
-                    habit("慢呼吸", symbol: "wind", progress: habits.breathing, color: HealthStyle.blue, unit: "分")
+                    habit("慢呼吸", symbol: "wind", progress: habits.breathing, color: HealthStyle.blue, unit: "分", personal: false)
                 }
                 if let note { Text(note).font(.caption).foregroundStyle(HealthStyle.muted) }
             }
         }
     }
 
-    private func habit(_ title: String, symbol: String, progress: GoalProgress, color: Color, unit: String) -> some View {
-        let value = unit == "小时" && !progress.achieved && (progress.value ?? 0) < 0.1
-            ? MetricFormatter.sleepHours(progress.value, digits: 1)
-            : MetricFormatter.progressValue(progress, digits: unit == "小时" ? 1 : 0)
-        let goal = MetricFormatter.number(progress.goal, digits: unit == "小时" ? 1 : 0)
+    private func habit(_ title: String, symbol: String, progress: GoalProgress, color: Color, unit: String,
+                       personal: Bool = true) -> some View {
+        let value = MetricFormatter.progressValue(progress, digits: unit == "小时" ? 1 : 0)
+        let goal = MetricFormatter.habitGoal(progress, unit: unit, personal: personal)
         return VStack(spacing: 5) {
             ZStack {
                 ProgressRing(fraction: progress.fraction, color: color, width: 5)
@@ -40,11 +39,11 @@ struct HabitsCard: View {
             .aspectRatio(1, contentMode: .fit).frame(maxWidth: 57)
             Text(title).font(.caption.weight(.medium))
             Text(value).font(.system(.subheadline, design: .rounded, weight: .bold))
-            Text("/ \(goal)\(unit)").font(.caption2).foregroundStyle(HealthStyle.muted)
+            Text(goal).font(.caption2).foregroundStyle(HealthStyle.muted).fixedSize(horizontal: false, vertical: true)
         }
         .minimumScaleFactor(0.65).monospacedDigit().multilineTextAlignment(.center)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title)，\(value)\(unit)，目标 \(goal)\(unit)")
+        .accessibilityLabel("\(title)，\(value)\(unit)，\(goal)")
     }
 }
 

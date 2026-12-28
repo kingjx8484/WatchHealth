@@ -4,6 +4,7 @@ import SwiftUI
 
 struct MetricTrendChart: View {
     let trend: MetricTrend
+    @State private var selectedDay: Date?
 
     private var showsBars: Bool {
         trend.aggregation == .sum || trend.aggregation == .count
@@ -12,18 +13,29 @@ struct MetricTrendChart: View {
     private var caption: String {
         switch trend.aggregation {
         case .sum: return "每日累计"
-        case .count: return "每日记录次数"
+        case .count: return "按开始日统计每日记录次数"
         case .average: return "每日均值"
         case .averageAndRange: return "每日均值 · 竖线为最低至最高值"
         }
     }
 
     var body: some View {
+        let readings = TrendReadings(days: trend.days, points: trend.points, unit: trend.unit)
         VStack(alignment: .leading, spacing: 14) {
             Text("\(caption)（\(trend.unit)）")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            Chart(trend.points) { point in marks(for: point) }
+            if trend.aggregation == .count {
+                Text("今日次数与趋势按开始时间统计；原始记录和导出按结束时间筛选，跨午夜时日期可能不同。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Chart {
+                ForEach(trend.points) { point in marks(for: point) }
+                if let row = readings.selection(selectedDay) {
+                    RuleMark(x: .value("选中日期", row.day, unit: .day))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3])).foregroundStyle(HealthStyle.muted)
+                }
+            }
             .chartXScale(domain: trend.domain)
             .chartYScale(domain: .automatic(includesZero: showsBars))
             .chartXAxis {
@@ -32,8 +44,15 @@ struct MetricTrendChart: View {
                     AxisValueLabel(format: Date.FormatStyle().month(.defaultDigits).day())
                 }
             }
+            .trendSelection($selectedDay, readings: readings, placement: .dayInterval)
             .frame(height: 210)
+            if let median = readings.median {
+                Text("近 \(trend.days.count) 天有 \(readings.recorded) 天记录 · 本期中位数 \(MetricFormatter.trendNumber(median)) \(trend.unit)")
+                    .font(.subheadline)
+            }
+            TrendReadingList(readings: readings, selection: $selectedDay)
         }
+        .onChange(of: trend.days) { selectedDay = nil }
         .padding(.vertical, 8)
     }
 

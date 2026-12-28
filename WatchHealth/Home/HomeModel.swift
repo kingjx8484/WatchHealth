@@ -170,11 +170,6 @@ final class HomeModel {
         }
     }
 
-    func restoreObservers() {
-        guard let manager, backgroundEnabled else { return }
-        installObservers(using: manager)
-    }
-
     private func installObservers(using manager: HealthKitManager) {
         delivery.install(using: manager, onFailure: { [weak self] metric in
             self?.pendingDelivery = .enable
@@ -191,15 +186,25 @@ final class HomeModel {
             if pendingDelivery == .disable { await updateDelivery(.disable, using: manager) }
             return
         }
-        guard deliveryUnavailable || !failedSyncs.isEmpty else { return }
         if access != .requested {
+            guard !isRefreshing else { return }
             let startedIn = generation
             let status = await manager.accessStatus()
-            guard startedIn == generation, access != .requested, backgroundEnabled, !Task.isCancelled else { return }
-            exports.revalidate(status)
-            guard status.access == .requested else { return }
-            manager.pendingReadIDs = status.pending
-            self.manager = manager
+            guard !Task.isCancelled, !isRefreshing, access != .requested else { return }
+            let plan = ObserverRestoration(status: status, enabled: backgroundEnabled, startedIn: startedIn, current: generation)
+            switch plan {
+            case .ignore: return
+            case .stop, .retry:
+                exports.revalidate(status)
+                delivery.stopObservers(using: manager)
+                pendingDelivery = plan == .retry ? .enable : nil
+                return
+            case .install(let pendingIDs):
+                exports.revalidate(status)
+                manager.pendingReadIDs = pendingIDs
+                self.manager = manager
+                if pendingDelivery != .enable || updatingDelivery { installObservers(using: manager) }
+            }
         }
         if pendingDelivery == .enable { await updateDelivery(.enable, using: manager) }
         for metric in HealthMetric.all where failedSyncs.contains(metric.id) {
@@ -282,11 +287,20 @@ final class HomeModel {
         access = status.access
         let now = Date()
         readings.prepare(for: DashboardDay(at: now), access: access)
-        guard access == .requested, !refreshes.hasPending else { return }
+        guard access == .requested else {
+            if backgroundEnabled {
+                delivery.stopObservers(using: manager)
+                pendingDelivery = access == .failed ? .enable : nil
+            }
+            return
+        }
+        guard !refreshes.hasPending else { return }
 
         log.load(at: now)
         reports.refresh()
-        if backgroundEnabled || UserDefaults.standard.object(forKey: Self.observerKey) == nil {
+        if backgroundEnabled && updatingDelivery {
+            installObservers(using: manager)
+        } else if backgroundEnabled || UserDefaults.standard.object(forKey: Self.observerKey) == nil {
             await setBackgroundEnabled(true)
         }
         for metric in HealthMetric.all {

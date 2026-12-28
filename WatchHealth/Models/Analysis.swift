@@ -74,11 +74,50 @@ enum AnalysisMetric: String, CaseIterable, Sendable {
     }
 }
 
+struct AnalysisCompleteness {
+    enum Coverage: Equatable {
+        case days(valid: Int, missing: Int)
+        case failed, pending
+    }
+
+    let totalDays: Int
+    let coverage: Coverage
+    let failedCount: Int
+    let pendingCount: Int
+
+    init(metric: AnalysisMetric, series: AnalysisSeries, history: AnalysisHistory) {
+        totalDays = series.dailyValues.count
+        failedCount = history.failed.count
+        pendingCount = history.pending.count
+        if history.pending.contains(metric) {
+            coverage = .pending
+        } else if history.failed.contains(metric) {
+            coverage = .failed
+        } else {
+            let valid = series.points.count
+            coverage = .days(valid: valid, missing: totalDays - valid)
+        }
+    }
+
+    var summary: String {
+        switch coverage {
+        case .days(let valid, let missing): return "有效 \(valid) 天 · 缺失 \(missing) 天"
+        case .failed: return "本项读取失败，无法统计有效和缺失天数。"
+        case .pending: return "本项待授权，无法统计有效和缺失天数。"
+        }
+    }
+
+    var status: String {
+        "全部 \(AnalysisMetric.allCases.count) 项分析指标：读取失败 \(failedCount) 项，待授权 \(pendingCount) 项。"
+    }
+}
+
 struct AnalysisTrend {
     let metric: AnalysisMetric
     let visibleHistory: AnalysisHistory?
     let days: [Date]
     let series: AnalysisSeries
+    let completeness: AnalysisCompleteness?
     let notice: AnalysisComparison?
     let rangeLabel: String?
     let message: String?
@@ -103,6 +142,7 @@ struct AnalysisTrend {
         days = window
         let selected = visible.map { selection.series(in: $0) } ?? AnalysisSeries(metric: metric, days: window, values: [:])
         series = selected
+        completeness = visible.map { AnalysisCompleteness(metric: metric, series: selected, history: $0) }
         if let comparison = AnalysisComparison(metric: metric, series: selected), comparison.day == window.last,
            comparison.day != selection.dismissedNoticeDay, comparison.meetsThreshold,
            !(metric == .sleep && visible?.sleepOngoing == true) {
@@ -119,9 +159,13 @@ struct AnalysisTrend {
         }
         if access == .checking || (access == .requested && visible == nil) {
             message = "正在读取近期记录…"
-        } else if access == .failed || visible?.failed.contains(metric) == true {
+        } else if access == .failed {
+            message = "权限检查失败，请解锁设备后下拉重试。"
+        } else if visible?.failed.contains(metric) == true {
             message = "读取失败，请解锁设备后下拉重试。"
-        } else if access != .requested {
+        } else if access == .unavailable {
+            message = "此设备不支持读取健康数据，无法显示趋势。"
+        } else if access == .needsRequest {
             message = "获得读取权限后可查看趋势。"
         } else if pending {
             message = metric == .stress ? "心率变异性待授权，暂时无法计算压力分。" : "这项指标待授权，选择读取项目后可查看趋势。"

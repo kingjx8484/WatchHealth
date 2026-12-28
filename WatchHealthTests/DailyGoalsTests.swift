@@ -22,6 +22,267 @@ final class DailyGoalsTests: XCTestCase {
         XCTAssertEqual(SleepGoal.choices.filter { GoalSetting.sleep.validated($0) == $0 }, SleepGoal.choices)
     }
 
+    func testOnlyThreeLinkedGoalsRequireConfirmationAndAcceptExactBounds() {
+        XCTAssertEqual(GoalSetting.allCases.filter(\.requiresPreview), [.sleep, .exercise, .cup])
+        let goals = DailyGoals()
+        for setting in GoalSetting.allCases {
+            var change = GoalChange(setting: setting, goals: goals)
+            XCTAssertFalse(change.canConfirm(in: goals))
+            let range = setting.configuration.range
+            for value in [range.lowerBound, range.upperBound] {
+                change.proposed = value
+                XCTAssertEqual(change.canConfirm(in: goals), setting.requiresPreview)
+                XCTAssertEqual(change.preview[setting], value)
+            }
+            for value in [Int.min, range.lowerBound - 1, range.lowerBound + 1, range.upperBound + 1, Int.max] {
+                change.proposed = value
+                XCTAssertFalse(change.canConfirm(in: goals))
+            }
+        }
+    }
+
+    @MainActor
+    func testDiscardingPreviewsLeavesAllSixValuesAndStoredKeysUntouched() async throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(450, forKey: SleepGoal.key)
+        let preferences = GoalPreferences(defaults: defaults)
+        let settings = GoalSetting.allCases
+        let original = settings.map { preferences[$0] }
+        let stored = settings.map { defaults.object(forKey: $0.configuration.key) as? Int }
+        for setting in settings where setting.requiresPreview {
+            var draft = GoalChange(setting: setting, goals: preferences.values)
+            draft.proposed = setting.configuration.range.upperBound
+            XCTAssertTrue(draft.canConfirm(in: preferences.values))
+            XCTAssertNotEqual(draft.preview[setting], preferences[setting])
+            XCTAssertEqual(settings.map { preferences[$0] }, original)
+        }
+        XCTAssertEqual(settings.map { defaults.object(forKey: $0.configuration.key) as? Int }, stored)
+        let relaunched = GoalPreferences(defaults: defaults)
+        XCTAssertEqual(settings.map { relaunched[$0] }, original)
+    }
+
+    @MainActor
+    func testConfirmationPersistsOnlyEditedGoalAndRejectsStaleOrInvalidChanges() async throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = GoalPreferences(defaults: defaults)
+        var change = GoalChange(setting: .cup, goals: preferences.values)
+        preferences.confirm(change)
+        change.proposed = 251
+        preferences.confirm(change)
+        XCTAssertNil(defaults.object(forKey: GoalSetting.cup.configuration.key))
+        change.proposed = 300
+        preferences[.steps] = 9500
+        preferences.confirm(change)
+        XCTAssertEqual(preferences[.cup], 300)
+        XCTAssertEqual(preferences[.steps], 9500)
+        change.proposed = 350
+        XCTAssertFalse(change.canConfirm(in: preferences.values))
+        preferences.confirm(change)
+        let restored = GoalPreferences(defaults: defaults)
+        XCTAssertEqual(restored[.cup], 300)
+        XCTAssertEqual(restored[.steps], 9500)
+        for setting in [GoalSetting.water, .daylight, .sleep, .exercise] {
+            XCTAssertNil(defaults.object(forKey: setting.configuration.key))
+        }
+    }
+
+    @MainActor
+    func testCupPreviewUsesCurrentLocalDayWithoutChangingRecordedCupsAtMidnight() async throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let midnight = Date(timeIntervalSince1970: 16 * 3600)
+        let evening = midnight.addingTimeInterval(-1)
+        let log = DailyLog(defaults: defaults, now: evening, timeZone: zone)
+        let preferences = GoalPreferences(defaults: defaults)
+        var change = GoalChange(setting: .cup, goals: preferences.values)
+        change.proposed = 300
+        XCTAssertEqual(change.waterImpact(counts: log.counts), "今天已记 0 杯：0 → 0 毫升")
+        for _ in 0..<3 { log.record(at: evening, timeZone: zone) { $0.drink() } }
+        XCTAssertEqual(change.waterImpact(counts: log.previewCounts(at: evening, timeZone: zone)), "今天已记 3 杯：750 → 900 毫升")
+        XCTAssertEqual(change.waterImpact(counts: log.previewCounts(at: midnight, timeZone: zone)), "今天已记 0 杯：0 → 0 毫升")
+        XCTAssertEqual(log.counts.cups, 3)
+        XCTAssertEqual(log.counts.water(using: preferences.values).value, 750)
+        preferences.confirm(change)
+        XCTAssertEqual(log.counts.water(using: preferences.values).value, 900)
+        let oldLog = DailyLog(defaults: defaults, now: evening, timeZone: zone)
+        XCTAssertEqual(oldLog.counts.cups, 3)
+        XCTAssertEqual(DailyLog(defaults: defaults, now: midnight, timeZone: zone).counts.cups, 0)
+    }
+
+    @MainActor
+    func testCupPreviewReadsOtherLocalDateWithoutReplacingLoadedCheckIns() async throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date(timeIntervalSince1970: 18 * 3600)
+        let west = try XCTUnwrap(TimeZone(secondsFromGMT: -8 * 3600))
+        let east = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let log = DailyLog(defaults: defaults, now: now, timeZone: east)
+        log.record(at: now, timeZone: east) { $0 = CheckIns(cups: 3, breaths: 1) }
+        log.record(at: now, timeZone: west) { $0 = CheckIns(cups: 1, breaths: 2) }
+        var change = GoalChange(setting: .cup, goals: DailyGoals())
+        change.proposed = 50
+        let preview = log.previewCounts(at: now, timeZone: east)
+        XCTAssertEqual(preview, CheckIns(cups: 3, breaths: 1))
+        XCTAssertEqual(change.waterImpact(counts: preview), "今天已记 3 杯：750 → 150 毫升")
+        XCTAssertTrue(log.isCurrent(at: now, timeZone: west))
+        XCTAssertEqual(log.counts, CheckIns(cups: 1, breaths: 2))
+        XCTAssertEqual(DailyLog(defaults: defaults, now: now, timeZone: east).counts, preview)
+        XCTAssertNil(defaults.object(forKey: GoalSetting.cup.configuration.key))
+    }
+
+    func testExercisePreviewSeparatesMissingZeroPendingFailureAndStaleDay() {
+        let now = Date(timeIntervalSince1970: 3600)
+        let calendar = Calendar.current
+        let identifier = HKQuantityTypeIdentifier.appleExerciseTime.rawValue
+        var data = TodayReadings()
+        data.prepare(for: DashboardDay(at: now, calendar: calendar), access: .requested)
+        var change = GoalChange(setting: .exercise, goals: DailyGoals())
+        change.proposed = 35
+        func preview(at date: Date, pending: Set<String> = []) -> String? {
+            change.healthImpact(readings: data, access: .requested, pending: pending, at: date, calendar: calendar).first
+        }
+        XCTAssertEqual(preview(at: now), "正在读取今日锻炼记录…")
+        data.dashboard = Dashboard()
+        data.snapshots[identifier] = MetricSnapshot(latest: .empty, today: .empty)
+        XCTAssertEqual(preview(at: now), "今天暂无可读的锻炼记录，暂不判断是否达标。")
+        XCTAssertEqual(preview(at: now, pending: [identifier]), "锻炼或活动圆环记录待授权。")
+        data.snapshots[identifier] = MetricSnapshot(latest: .empty, today: .failed)
+        XCTAssertEqual(preview(at: now), "今日锻炼读取失败，请返回后下拉重试。")
+        data.snapshots[identifier] = MetricSnapshot(latest: .empty, today: .value(.quantity(0, .minutes)))
+        XCTAssertEqual(preview(at: now), "今天截至读取时已锻炼 0 分钟：未达标 → 未达标")
+        XCTAssertEqual(preview(at: now.addingTimeInterval(2 * 86400)), "正在更新今天的记录…")
+    }
+
+    func testExercisePreviewIgnoresPendingSourceAndSeparatesUnfinishedFromEmpty() {
+        let now = Date(timeIntervalSince1970: 3600)
+        let exercise = HKQuantityTypeIdentifier.appleExerciseTime.rawValue
+        let summary = HKObjectType.activitySummaryType().identifier
+        var data = TodayReadings()
+        data.prepare(for: DashboardDay(at: now), access: .requested)
+        data.dashboard = Dashboard()
+        var change = GoalChange(setting: .exercise, goals: DailyGoals())
+        change.proposed = 35
+        func preview(pending: Set<String> = [], refreshing: Bool = false) -> [String] {
+            change.healthImpact(readings: data, access: .requested, pending: pending, at: now,
+                                calendar: .current, isRefreshing: refreshing)
+        }
+        XCTAssertEqual(preview(refreshing: true), ["正在读取今日锻炼记录…"])
+        XCTAssertEqual(preview(), ["今天暂无可读的锻炼记录，暂不判断是否达标。"])
+        data.snapshots[exercise] = MetricSnapshot(latest: .empty, today: .failed)
+        XCTAssertEqual(preview(pending: [exercise]), ["锻炼或活动圆环记录待授权。"])
+        data.dashboard = Dashboard(activity: ActivityReadings(minutes: 30))
+        data.snapshots[exercise] = MetricSnapshot(latest: .empty, today: .value(.quantity(0, .minutes)))
+        XCTAssertEqual(preview(pending: [exercise]), ["今天截至读取时已锻炼 30 分钟：已达标 → 未达标"])
+        XCTAssertEqual(preview(pending: [summary]), ["今天截至读取时已锻炼 0 分钟：未达标 → 未达标"])
+        XCTAssertEqual(preview(pending: [exercise, summary]), ["锻炼或活动圆环记录待授权。"])
+    }
+
+    func testExercisePreviewWaitsForPreferredSummaryAndUnfinishedFallback() {
+        let now = Date(timeIntervalSince1970: 3600)
+        let exercise = HKQuantityTypeIdentifier.appleExerciseTime.rawValue
+        let summary = HKObjectType.activitySummaryType().identifier
+        var data = TodayReadings()
+        data.prepare(for: DashboardDay(at: now), access: .requested)
+        var change = GoalChange(setting: .exercise, goals: DailyGoals())
+        change.proposed = 35
+        func preview(pending: Set<String> = []) -> [String] {
+            change.healthImpact(readings: data, access: .requested, pending: pending, at: now,
+                                calendar: .current, isRefreshing: true)
+        }
+        let loading = ["正在读取今日锻炼记录…"]
+        XCTAssertEqual(preview(pending: [exercise]), loading)
+        XCTAssertEqual(preview(pending: [summary]), loading)
+        data.snapshots[exercise] = MetricSnapshot(latest: .empty, today: .value(.quantity(40, .minutes)))
+        XCTAssertEqual(preview(), loading)
+        XCTAssertEqual(preview(pending: [summary]), ["今天截至读取时已锻炼 40 分钟：已达标 → 已达标"])
+        data.dashboard = Dashboard(activity: ActivityReadings(minutes: 0))
+        XCTAssertEqual(preview(), ["今天截至读取时已锻炼 0 分钟：未达标 → 未达标"])
+        data.dashboard = Dashboard(activity: ActivityReadings(summaryFailed: true))
+        data.snapshots[exercise] = nil
+        XCTAssertEqual(preview(), loading)
+        data.snapshots[exercise] = MetricSnapshot(latest: .empty, today: .empty)
+        XCTAssertEqual(preview(), ["今日锻炼读取失败，请返回后下拉重试。"])
+    }
+
+    func testExercisePreviewUsesUnroundedValuesAcrossOldAndNewThresholds() {
+        let now = Date(timeIntervalSince1970: 3600)
+        let day = DashboardDay(at: now)
+        var data = TodayReadings()
+        data.prepare(for: day, access: .requested)
+        var change = GoalChange(setting: .exercise, goals: DailyGoals())
+        change.proposed = 35
+        let cases: [(Double, String)] = [
+            (29.999, "不足30 分钟：未达标 → 未达标"), (30, "30 分钟：已达标 → 未达标"),
+            (34.999, "不足35 分钟：已达标 → 未达标"), (35, "35 分钟：已达标 → 已达标")
+        ]
+        for (minutes, expected) in cases {
+            data.dashboard = Dashboard(activity: ActivityReadings(minutes: minutes, minuteGoal: 45))
+            let lines = change.healthImpact(readings: data, access: .requested, pending: [], at: now, calendar: .current)
+            XCTAssertEqual(lines, ["今天截至读取时已锻炼 " + expected])
+        }
+    }
+
+    func testLowerExerciseGoalUsesExactThresholdsEvenWhenDisplayRoundsUp() {
+        let now = Date(timeIntervalSince1970: 43200)
+        var data = TodayReadings()
+        data.prepare(for: DashboardDay(at: now), access: .requested)
+        var change = GoalChange(setting: .exercise, goals: DailyGoals())
+        change.proposed = 25
+        let cases: [(Double, String)] = [
+            (24.999, "不足25 分钟：未达标 → 未达标"), (25, "25 分钟：未达标 → 已达标"),
+            (29.999, "不足30 分钟：未达标 → 已达标"), (30, "30 分钟：已达标 → 已达标")
+        ]
+        for (minutes, expected) in cases {
+            data.dashboard = Dashboard(activity: ActivityReadings(minutes: minutes, minuteGoal: 45))
+            let preview = change.healthImpact(readings: data, access: .requested, pending: [], at: now,
+                                              calendar: .current, isRefreshing: true)
+            XCTAssertEqual(preview, ["今天截至读取时已锻炼 " + expected])
+        }
+    }
+
+    @MainActor
+    func testExerciseConfirmationUsesRingReadingButOnlyChangesPersonalGoal() async throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = GoalPreferences(defaults: defaults)
+        let now = Date(timeIntervalSince1970: 3600)
+        let day = DashboardDay(at: now)
+        var data = TodayReadings()
+        data.prepare(for: day, access: .requested)
+        data.dashboard = Dashboard(activity: ActivityReadings(minutes: 30, minuteGoal: 45))
+        let identifier = HKQuantityTypeIdentifier.appleExerciseTime.rawValue
+        data.snapshots[identifier] = MetricSnapshot(latest: .empty, today: .value(.quantity(60, .minutes)))
+        var change = GoalChange(setting: .exercise, goals: preferences.values)
+        change.proposed = 40
+        let preview = change.healthImpact(readings: data, access: .requested, pending: [], at: now, calendar: .current)
+        XCTAssertEqual(preview, ["今天截至读取时已锻炼 30 分钟：已达标 → 未达标"])
+        XCTAssertTrue(change.explanation.contains("优先使用活动圆环汇总"))
+        XCTAssertTrue(change.explanation.contains("分析页按每日累计锻炼时间判断"))
+        XCTAssertTrue(change.explanation.contains("不改变系统活动圆环目标"))
+        let before = TodayCards(readings: data, day: day, access: .requested, refreshing: false,
+                                counts: CheckIns(), goals: preferences.values)
+        XCTAssertTrue(before.habits.exercise.achieved)
+        preferences.confirm(change)
+        let after = TodayCards(readings: data, day: day, access: .requested, refreshing: false,
+                               counts: CheckIns(), goals: preferences.values)
+        XCTAssertFalse(after.habits.exercise.achieved)
+        XCTAssertEqual(after.rings.exercise.goal, 45)
+        XCTAssertEqual(after.rings.exercise.value, before.rings.exercise.value)
+        XCTAssertEqual(data.today(.appleExerciseTime), 60)
+        XCTAssertEqual(GoalPreferences(defaults: defaults)[.exercise], 40)
+        data.dashboard = Dashboard(activity: ActivityReadings(summaryFailed: true))
+        let fallback = change.healthImpact(readings: data, access: .requested, pending: [], at: now, calendar: .current)
+        XCTAssertEqual(fallback, ["今天截至读取时已锻炼 60 分钟：已达标 → 已达标"])
+    }
+
     func testGoalsRecalculateCurrentCardsAndDebtWithoutChangingTheSamples() throws {
         let day = DashboardDay(at: Date(timeIntervalSinceReferenceDate: 1000))
         var readings = TodayReadings()

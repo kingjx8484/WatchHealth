@@ -11,6 +11,19 @@ enum GoalSetting: String, CaseIterable, Identifiable, Sendable {
 
     var id: Self { self }
 
+    var requiresPreview: Bool { self == .cup || self == .sleep || self == .exercise }
+
+    func formatted(_ value: Int) -> String {
+        let unit: String
+        switch self {
+        case .sleep: return MetricFormatter.duration(Double(value) * 60)
+        case .steps: unit = "步"
+        case .daylight, .exercise: unit = "分钟"
+        case .water, .cup: unit = "毫升"
+        }
+        return "\(MetricFormatter.number(Double(value))) \(unit)"
+    }
+
     var configuration: (key: String, defaultValue: Int, range: ClosedRange<Int>, step: Int) {
         switch self {
         case .sleep: return (SleepGoal.key, SleepGoal.defaultMinutes, SleepGoal.range, SleepGoal.step)
@@ -47,6 +60,29 @@ struct DailyGoals: Sendable {
     }
 }
 
+struct GoalChange {
+    let setting: GoalSetting
+    let original: DailyGoals
+    var proposed: Int
+
+    init(setting: GoalSetting, goals: DailyGoals) {
+        self.setting = setting
+        original = goals
+        proposed = goals[setting]
+    }
+
+    var preview: DailyGoals {
+        var goals = original
+        goals[setting] = proposed
+        return goals
+    }
+
+    func canConfirm(in goals: DailyGoals) -> Bool {
+        setting.requiresPreview && original[setting] == goals[setting] && proposed != original[setting]
+            && setting.validated(proposed) == proposed
+    }
+}
+
 @MainActor
 @Observable
 final class GoalPreferences {
@@ -58,6 +94,11 @@ final class GoalPreferences {
         for goal in GoalSetting.allCases {
             values[goal] = defaults.integer(forKey: goal.configuration.key)
         }
+    }
+
+    func confirm(_ change: GoalChange) {
+        guard change.canConfirm(in: values) else { return }
+        self[change.setting] = change.proposed
     }
 
     subscript(goal: GoalSetting) -> Int {

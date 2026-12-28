@@ -1,10 +1,13 @@
 import SwiftUI
 
+@MainActor
 struct SleepDebtCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Binding var goalMinutes: Int
+    @Environment(HomeModel.self) private var home
+    @State private var editingGoal = false
     let summary: SleepDebtSummary
-    private var goal: SleepGoal { SleepGoal(minutes: goalMinutes) }
+    let night: GoalChange.SelectedNight
+    private var goal: SleepGoal { home.goals.values.sleep }
 
     var body: some View {
         let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
@@ -13,20 +16,17 @@ struct SleepDebtCard: View {
                 layout {
                     CardHeading(title: "睡眠债", symbol: "moon.zzz.fill", color: HealthStyle.purple)
                     if typeSize < .xxLarge { Spacer(minLength: 4) }
-                    Menu {
-                        Picker("每晚睡眠目标", selection: $goalMinutes) {
-                            ForEach(SleepGoal.choices, id: \.self) { minutes in
-                                Text(MetricFormatter.duration(Double(minutes) * 60)).tag(minutes)
-                            }
-                        }
+                    Button {
+                        editingGoal = true
                     } label: {
                         HStack(spacing: 5) {
                             Text("目标 \(MetricFormatter.number(goal.hours, digits: 1)) 小时")
-                            Image(systemName: "chevron.down")
+                            Image(systemName: "slider.horizontal.3")
                         }
                         .font(.caption.bold()).foregroundStyle(HealthStyle.purple)
                         .padding(.horizontal, 11).padding(.vertical, 8)
                         .background(HealthStyle.purple.opacity(0.1), in: Capsule())
+                        .frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("调整每晚睡眠目标，当前\(MetricFormatter.duration(goal.seconds))")
                 }
@@ -49,6 +49,9 @@ struct SleepDebtCard: View {
                 }
                 Text(summary.message).font(.subheadline).foregroundStyle(HealthStyle.muted)
             }
+        }
+        .sheet(isPresented: $editingGoal) {
+            GoalEditor(setting: .sleep, goals: home.goals.values, selectedNight: night)
         }
     }
 
@@ -78,7 +81,7 @@ struct SleepScoreCard: View {
                 component("时长", points: score.duration, limit: 50, color: HealthStyle.purple)
                 component("就寝时间", points: score.bedtime, limit: 30, color: HealthStyle.blue)
                 component("中断", points: score.interruptions, limit: 20, color: HealthStyle.aqua)
-                Text("三项合计 \(score.total) 分，满分 100 分。仅供个人记录参考。")
+                Text("三项合计 \(score.total) 分，满分 100 分。按当前目标回算，仅供个人记录参考。")
                     .font(.caption).foregroundStyle(HealthStyle.muted)
                 Divider()
                 DisclosureGroup(isExpanded: $expanded) {

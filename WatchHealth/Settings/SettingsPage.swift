@@ -10,6 +10,8 @@ extension GoalPreferences {
 @MainActor
 struct SettingsPage: View {
     @Environment(HomeModel.self) private var home
+    @State private var showsReadStatus = false
+    @State private var editingGoal: GoalSetting?
     private let tab = AppTab.settings
 
     var body: some View {
@@ -29,7 +31,7 @@ struct SettingsPage: View {
             }
             .padding(.vertical, 18)
         } content: {
-            HealthAccessPanel()
+            HealthAccessPanel(onReadStatus: { showsReadStatus = true })
             goalsCard
             PageLinkCard(route: .export, title: "数据导出", symbol: "square.and.arrow.up", color: tab.tint,
                          detail: "选择指标与时间范围，生成 JSON 或 CSV 文件")
@@ -38,6 +40,10 @@ struct SettingsPage: View {
         }
         .foregroundStyle(HealthStyle.ink)
         .refreshable { await home.refresh() }
+        .sheet(isPresented: $showsReadStatus) { HealthReadStatusView() }
+        .sheet(item: $editingGoal) { setting in
+            GoalEditor(setting: setting, goals: home.goals.values)
+        }
     }
 
     private var goalsCard: some View {
@@ -46,9 +52,9 @@ struct SettingsPage: View {
                 CardHeading(title: "每日目标", symbol: "target", color: tab.tint)
                 ForEach(GoalSetting.allCases) { setting in
                     Divider()
-                    GoalRow(setting: setting, value: home.goals.binding(for: setting))
+                    GoalRow(setting: setting, value: home.goals.binding(for: setting)) { editingGoal = setting }
                 }
-                Text("锻炼目标用于今日习惯，不修改系统活动圆环。调整每杯容量会按今天已记的杯数重新计算喝水量。")
+                Text("睡眠时长、锻炼时间和每杯容量可先预览再保存，其他目标调整后立即生效。")
                     .font(.footnote).foregroundStyle(HealthStyle.muted)
             }
         }
@@ -64,6 +70,8 @@ struct SettingsPage: View {
                 }
                 .disabled(home.updatingDelivery || home.manager == nil || (!home.backgroundEnabled && home.access != .requested))
                 Text(home.backgroundMessage).font(.subheadline).foregroundStyle(HealthStyle.muted)
+                Text("首次安装默认关闭。主动开启后，系统可在后台投递心率、睡眠和血氧更新。")
+                    .font(.footnote).foregroundStyle(HealthStyle.muted)
             }
         }
     }
@@ -76,10 +84,69 @@ struct SettingsPage: View {
                 CardHeading(title: "关于", symbol: "info.circle.fill", color: HealthStyle.blue)
                 LabeledContent("应用版本", value: "\(version)（\(build)）").monospacedDigit()
                 Divider()
-                Label("数据仅保存在本机", systemImage: "lock.shield.fill").font(.subheadline.bold())
-                Text("只读取你允许的健康记录。计算、缓存和打卡都在本机完成，应用不会联网上传数据。导出文件仅由你主动分享。")
+                Label("数据保存在你的设备上", systemImage: "lock.shield.fill").font(.subheadline.bold())
+                Text("只读取你允许的健康记录。手机在本机计算，向已安装本应用的配对手表同步恢复分、今日状态、睡眠时长、步数和更新时间，供手表和表盘显示。应用不会联网上传数据，导出文件仅由你主动分享。")
                     .font(.subheadline).foregroundStyle(HealthStyle.muted)
             }
+        }
+    }
+}
+
+@MainActor
+private struct HealthReadStatusView: View {
+    @Environment(HomeModel.self) private var home
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let readings = home.currentReadings
+        let status = HealthReadStatus(access: home.access, pending: home.manager?.pendingReadIDs ?? [],
+                                      readings: readings, isRefreshing: home.isRefreshing)
+        NavigationStack {
+            List {
+                Section {
+                    Text(status.message).font(.headline)
+                    if home.access == .requested, readings.day != nil {
+                        Text("最新一条记录（不限日期）或今日零点至读取时的汇总有值，即为有记录。圆环与站立只看今天。暂无记录不等于拒绝读取，单项有记录也不代表全部已授权。")
+                            .font(.footnote).foregroundStyle(HealthStyle.muted)
+                        if readings.hasReadFailures {
+                            Text("读取失败的项目已标出，请解锁设备后下拉重试。")
+                                .font(.footnote).foregroundStyle(HealthStyle.rose)
+                        }
+                    }
+                }
+                ForEach(status.groups) { group in
+                    Section(group.title) {
+                        ForEach(group.items) { item in
+                            VStack(alignment: .leading, spacing: 5) {
+                                LabeledContent(item.title) {
+                                    Text(item.state.rawValue).font(.subheadline)
+                                        .foregroundStyle(color(for: item.state))
+                                }
+                                if !item.failures.isEmpty {
+                                    Text("失败项：" + item.failures.joined(separator: "、"))
+                                        .font(.footnote).foregroundStyle(HealthStyle.rose)
+                                }
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+            }
+            .refreshable { await home.refresh() }
+            .navigationTitle("健康读取状态")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+    }
+
+    private func color(for state: HealthReadStatus.State) -> Color {
+        switch state {
+        case .recorded: return HealthStyle.teal
+        case .failed, .partial: return HealthStyle.rose
+        case .pending: return HealthStyle.amber
+        case .empty, .reading, .notNeeded: return HealthStyle.muted
         }
     }
 }
@@ -87,21 +154,20 @@ struct SettingsPage: View {
 private struct GoalRow: View {
     let setting: GoalSetting
     @Binding var value: Int
+    let edit: () -> Void
 
-    private var appearance: (symbol: String, color: Color, unit: String) {
+    private var appearance: (symbol: String, color: Color) {
         switch setting {
-        case .sleep: return ("moon.fill", HealthStyle.purple, "")
-        case .steps: return ("figure.walk", HealthStyle.teal, "步")
-        case .daylight: return ("sun.max.fill", HealthStyle.amber, "分钟")
-        case .exercise: return ("figure.run", HealthStyle.rose, "分钟")
-        case .water: return ("drop.fill", HealthStyle.blue, "毫升")
-        case .cup: return ("mug.fill", HealthStyle.aqua, "毫升")
+        case .sleep: return ("moon.fill", HealthStyle.purple)
+        case .steps: return ("figure.walk", HealthStyle.teal)
+        case .daylight: return ("sun.max.fill", HealthStyle.amber)
+        case .exercise: return ("figure.run", HealthStyle.rose)
+        case .water: return ("drop.fill", HealthStyle.blue)
+        case .cup: return ("mug.fill", HealthStyle.aqua)
         }
     }
 
-    private var formatted: String {
-        setting == .sleep ? MetricFormatter.duration(Double(value) * 60) : "\(MetricFormatter.number(Double(value))) \(appearance.unit)"
-    }
+    private var formatted: String { setting.formatted(value) }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -129,8 +195,15 @@ private struct GoalRow: View {
         .accessibilityHidden(true)
     }
 
-    private var control: some View {
-        Stepper(setting.rawValue, value: $value, in: setting.configuration.range, step: setting.configuration.step)
-            .labelsHidden().fixedSize().accessibilityLabel(setting.rawValue).accessibilityValue(formatted)
+    @ViewBuilder private var control: some View {
+        if setting.requiresPreview {
+            Button(action: edit) {
+                Label("调整", systemImage: "slider.horizontal.3").font(.subheadline.bold()).frame(minHeight: 44)
+            }
+            .accessibilityLabel("调整\(setting.rawValue)").accessibilityValue(formatted)
+        } else {
+            Stepper(setting.rawValue, value: $value, in: setting.configuration.range, step: setting.configuration.step)
+                .labelsHidden().fixedSize().accessibilityLabel(setting.rawValue).accessibilityValue(formatted)
+        }
     }
 }

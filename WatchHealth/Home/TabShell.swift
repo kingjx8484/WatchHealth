@@ -155,10 +155,12 @@ struct TabShell: View {
 @MainActor
 struct HealthAccessPanel: View {
     @Environment(HomeModel.self) private var model
+    var onReadStatus: (() -> Void)? = nil
 
     var body: some View {
-        AuthorizationCard(state: model.authorization) {
-            Task { await model.refresh(requestAccess: true) }
+        let state = model.authorization
+        AuthorizationCard(state: state, onReadStatus: onReadStatus) {
+            Task { await model.refresh(requestAccess: state.requestsAuthorization) }
         }
     }
 }

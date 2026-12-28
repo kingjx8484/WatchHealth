@@ -1,3 +1,4 @@
+import Foundation
 import HealthKit
 
 struct TodayReadings {
@@ -8,6 +9,10 @@ struct TodayReadings {
     func needsDayRefresh(for current: DashboardDay) -> Bool {
         guard let day else { return false }
         return day != current
+    }
+
+    func visible(for current: DashboardDay, access: HealthAccess) -> TodayReadings {
+        access == .requested && day == current ? self : TodayReadings()
     }
 
     mutating func prepare(for newDay: DashboardDay, access: HealthAccess) {
@@ -23,6 +28,12 @@ struct TodayReadings {
     var readableCount: Int {
         let count = snapshots.values.filter(\.hasReadableData).count
         return count + (dashboard?.activity.readableTypeCount ?? 0)
+    }
+
+    var hasReadFailures: Bool {
+        snapshots.values.contains { $0.latest.didFail || $0.today.didFail }
+            || dashboard?.activity.failed == true || dashboard?.failedHistory.isEmpty == false
+            || dashboard?.failedRecovery.isEmpty == false
     }
 
     var hasReadableContent: Bool {
@@ -45,6 +56,20 @@ struct TodayReadings {
         guard let snapshot = snapshots[identifier.rawValue],
               case .value(.quantity(let value, _)) = snapshot.today else { return nil }
         return DashboardMath.nonnegative(value)
+    }
+}
+
+extension WatchSnapshot {
+    init?(readings: TodayReadings, access: HealthAccess, at now: Date, calendar: Calendar = .current) {
+        let visible = readings.visible(for: DashboardDay(at: now, calendar: calendar), access: access)
+        guard let dashboard = visible.dashboard,
+              visible.snapshots[HKQuantityTypeIdentifier.restingHeartRate.rawValue] != nil,
+              visible.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] != nil else { return nil }
+        self.init(recoveryScore: dashboard.recovery.score,
+                  state: dashboard.state(restingRate: visible.today(.restingHeartRate)),
+                  sleepMinutes: dashboard.recovery.night.seconds.flatMap { MetricFormatter.wholeMinutes($0) },
+                  steps: visible.today(.stepCount).flatMap { Int(exactly: $0.rounded()) },
+                  updatedAt: now)
     }
 }
 
@@ -73,7 +98,7 @@ struct TodayLayout {
                 if cards.refreshing || (!hasPendingTypes && cards.readings.dashboard == nil) {
                     first = .loading("正在读取健康记录…")
                 } else {
-                    first = hasPendingTypes ? .connection : .accessGuide
+                    first = hasPendingTypes && !cards.readings.hasReadFailures ? .connection : .accessGuide
                 }
             }
             sections = [first, .quickRecords]
@@ -103,7 +128,7 @@ struct TodayCards {
          goals: DailyGoals = DailyGoals()) {
         self.access = access
         self.refreshing = refreshing
-        let visible = access == .requested && readings.day == day ? readings : TodayReadings()
+        let visible = readings.visible(for: day, access: access)
         self.readings = visible
         let dashboard = visible.dashboard ?? Dashboard()
         report = dashboard.recovery
@@ -121,7 +146,7 @@ struct TodayCards {
         case .checking: return "正在检查读取权限…"
         case .needsRequest: return "等待授权"
         case .unavailable: return "健康数据不可用"
-        case .failed: return "读取失败，请下拉重试"
+        case .failed: return "权限检查失败，请下拉重试"
         case .requested: return nil
         }
     }

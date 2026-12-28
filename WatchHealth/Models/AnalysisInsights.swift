@@ -82,6 +82,8 @@ struct AnalysisInsights {
         highlights = Array(ranked.prefix(2))
         if !highlights.isEmpty {
             emptyMessage = nil
+        } else if failed.count + pending.count == metrics.count {
+            emptyMessage = "本次没有可读取的分析指标，暂时无法比较。"
         } else if hasEnoughDays {
             emptyMessage = "可比较的最新日值与中位数相同，或中位数为零，暂无相对变化可列出。"
         } else {

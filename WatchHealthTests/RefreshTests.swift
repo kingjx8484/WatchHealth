@@ -134,11 +134,12 @@ final class RefreshTests: XCTestCase {
         XCTAssertEqual(plan(ReadAuthorization(access: .needsRequest)), .stop)
         let pending = HealthMetric.sleep.id
         let checked = ReadAuthorization(access: .requested, pending: [pending])
-        guard case .install(let identifiers) = plan(checked) else { return XCTFail("应只恢复已询问类型") }
-        let targets = DeliveryTargets(pendingReadIDs: identifiers)
+        XCTAssertEqual(plan(checked), .install)
+        let targets = DeliveryTargets(pendingReadIDs: checked.pending)
         XCTAssertEqual(targets.eligible.count, 2)
         XCTAssertFalse(targets.eligible.contains { $0.id == pending })
-        XCTAssertEqual(plan(ReadAuthorization(access: .requested)), .install([]))
+        XCTAssertTrue(targets.eligible.allSatisfy { checked.canQuery($0.id) })
+        XCTAssertEqual(plan(ReadAuthorization(access: .requested)), .install)
     }
 
     func testLateLaunchPermissionCheckCannotOverrideRefreshOrOptOut() {
@@ -154,14 +155,19 @@ final class RefreshTests: XCTestCase {
         let pulse = HKQuantityTypeIdentifier.heartRate.rawValue
         let first = ReadAuthorization(statuses: [sleep: .shouldRequest, pulse: .shouldRequest])
         XCTAssertEqual(first.access, .needsRequest)
+        XCTAssertEqual(first.pending, [sleep, pulse])
+        XCTAssertFalse(first.canQuery(sleep))
         let upgrade = ReadAuthorization(statuses: [sleep: .unnecessary, pulse: .shouldRequest])
         XCTAssertEqual(upgrade.access, .requested)
         XCTAssertEqual(upgrade.pending, [pulse])
+        XCTAssertTrue(upgrade.canQuery(sleep))
+        XCTAssertFalse(upgrade.canQuery(pulse))
         let guide = AuthorizationState(access: upgrade.access, readableCount: 1, isRefreshing: false,
                                        hasPendingTypes: !upgrade.pending.isEmpty)
         XCTAssertTrue(guide.connected)
         XCTAssertTrue(guide.needsGuide)
         XCTAssertTrue(guide.canRequest)
+        XCTAssertTrue(guide.requestsAuthorization)
         let asked = ReadAuthorization(statuses: [sleep: .unnecessary, pulse: .unnecessary])
         XCTAssertEqual(asked.access, .requested)
         XCTAssertTrue(asked.pending.isEmpty)
@@ -171,6 +177,56 @@ final class RefreshTests: XCTestCase {
             XCTAssertEqual(state.needsGuide, count == 0)
         }
         XCTAssertEqual(ReadAuthorization(statuses: [sleep: .unknown]).access, .failed)
+    }
+
+    func testUnknownAlongsideAlreadyAskedTypeFailsCheckWithoutOfferingAuthorization() {
+        let status = ReadAuthorization(statuses: ["sleep": .unnecessary, "pulse": .unknown])
+        XCTAssertEqual(status.access, .failed)
+        XCTAssertTrue(status.pending.isEmpty)
+        XCTAssertFalse(status.canQuery("sleep"))
+        XCTAssertFalse(status.canQuery("pulse"))
+        let state = AuthorizationState(access: status.access, readings: TodayReadings(), isRefreshing: false,
+                                       hasPendingTypes: !status.pending.isEmpty)
+        XCTAssertEqual(state.status, "检查失败")
+        XCTAssertTrue(state.message.contains("重试"))
+        XCTAssertTrue(state.canRequest)
+        XCTAssertFalse(state.requestsAuthorization)
+    }
+
+    func testUnknownAlongsideRequestableTypeDoesNotBecomePartialAccess() {
+        let status = ReadAuthorization(statuses: ["sleep": .shouldRequest, "pulse": .unknown])
+        XCTAssertEqual(status.access, .failed)
+        XCTAssertEqual(status.pending, ["sleep"])
+        XCTAssertFalse(status.canQuery("pulse"))
+        XCTAssertEqual(ObserverRestoration(status: status, enabled: true, startedIn: 1, current: 1), .retry)
+        let state = AuthorizationState(access: status.access, readings: TodayReadings(), isRefreshing: false,
+                                       hasPendingTypes: !status.pending.isEmpty)
+        XCTAssertFalse(state.hasPendingTypes)
+        XCTAssertEqual(state.status, "检查失败")
+        XCTAssertTrue(state.canRequest)
+        XCTAssertFalse(state.requestsAuthorization)
+    }
+
+    func testEmptyAndThreeWayAuthorizationChecksRejectPreviousReadings() {
+        let empty = ReadAuthorization(statuses: [:])
+        let mixed = ReadAuthorization(statuses: ["sleep": .unnecessary, "pulse": .unknown, "steps": .shouldRequest])
+        XCTAssertTrue(empty.pending.isEmpty)
+        XCTAssertEqual(mixed.pending, ["steps"])
+        var previous = TodayReadings()
+        previous.prepare(for: DashboardDay(at: Date(timeIntervalSince1970: 43200)), access: .requested)
+        previous.dashboard = Dashboard(activity: ActivityReadings(minutes: 20))
+        XCTAssertEqual(previous.readableCount, 1)
+        for check in [empty, mixed] {
+            XCTAssertEqual(check.access, .failed)
+            XCTAssertFalse(check.canQuery("sleep"))
+            XCTAssertEqual(ObserverRestoration(status: check, enabled: true, startedIn: 2, current: 2), .retry)
+            let state = AuthorizationState(access: check.access, readings: previous, isRefreshing: false,
+                                           hasPendingTypes: !check.pending.isEmpty)
+            XCTAssertEqual(state.readableCount, 0)
+            XCTAssertEqual(state.status, "检查失败")
+            XCTAssertTrue(state.canRequest)
+            XCTAssertFalse(state.requestsAuthorization)
+        }
     }
 
     func testObserverSurvivesForegroundConsumptionAndAnEmptyRepeat() {
@@ -262,6 +318,87 @@ final class RefreshTests: XCTestCase {
         XCTAssertFalse(coordinator.isRunning)
     }
 
+    func testFreshInstallationDoesNotEnableBackgroundOnFirstReadableRefresh() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = BackgroundPreference(from: defaults)
+        XCTAssertFalse(preference.enabled)
+        XCTAssertFalse(preference.shouldEnable(for: .requested))
+        XCTAssertNil(defaults.object(forKey: "WatchHealth.observersRequested"))
+    }
+
+    func testExplicitBackgroundChoicePersistsAcrossRefreshAndRelaunch() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var preference = BackgroundPreference(from: defaults)
+        preference.setEnabled(true, in: defaults)
+        let restored = BackgroundPreference(from: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        XCTAssertTrue(restored.shouldEnable(for: .requested))
+        XCTAssertFalse(restored.shouldEnable(for: .failed))
+        XCTAssertFalse(restored.shouldEnable(for: .needsRequest))
+        preference.setEnabled(false, in: defaults)
+        XCTAssertFalse(preference.shouldEnable(for: .requested))
+        let restarted = BackgroundPreference(from: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        XCTAssertFalse(restarted.shouldEnable(for: .requested))
+    }
+
+    func testBackgroundMessageDoesNotReportDeliveryBeforeRegistrationOrAfterOptOut() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var preference = BackgroundPreference(from: defaults)
+        func message(_ access: HealthAccess, retry: DeliveryRetry? = nil, pending: Set<String> = []) -> String {
+            preference.message(access: access, retry: retry, hasSyncFailures: false, pendingReadIDs: pending)
+        }
+        XCTAssertTrue(message(.requested).contains("已关闭"))
+        preference.setEnabled(true, in: defaults)
+        XCTAssertTrue(message(.checking).contains("等待确认"))
+        XCTAssertTrue(message(.failed, retry: .enable).contains("权限检查失败"))
+        XCTAssertTrue(message(.requested, retry: .enable).contains("重试"))
+        XCTAssertTrue(message(.requested, pending: [HealthMetric.sleep.id]).contains("部分指标待授权"))
+        XCTAssertTrue(message(.requested).contains("已启用"))
+        preference.setEnabled(false, in: defaults)
+        XCTAssertTrue(message(.requested, retry: .disable).contains("尚未完全关闭"))
+        XCTAssertTrue(message(.requested).contains("已关闭"))
+    }
+
+    @MainActor
+    func testRegistrationRetryNeverChangesBackgroundChoice() async throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var preference = BackgroundPreference(from: defaults)
+        preference.setEnabled(true, in: defaults)
+        let store = TestDeliveryStore()
+        let delivery = BackgroundDelivery()
+        store.failures = [HealthMetric.sleep.id]
+        delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        let enabled = await delivery.enable(using: store)
+        XCTAssertFalse(enabled)
+        DeliveryRetry.save(enabled ? nil : .enable, in: defaults)
+        let retry = BackgroundPreference(from: defaults)
+        XCTAssertTrue(retry.shouldEnable(for: .requested))
+        XCTAssertEqual(DeliveryRetry.load(enabled: retry.enabled, from: defaults), .enable)
+        store.failures = []
+        store.registrations = []
+        let retried = await delivery.enable(using: store)
+        XCTAssertTrue(retried)
+        XCTAssertEqual(store.registrations, [HealthMetric.sleep.id])
+        DeliveryRetry.save(retried ? nil : .enable, in: defaults)
+        XCTAssertNil(DeliveryRetry.load(enabled: retry.enabled, from: defaults))
+        XCTAssertTrue(BackgroundPreference(from: defaults).enabled)
+        preference.setEnabled(false, in: defaults)
+        store.failures = [HealthMetric.sleep.id]
+        let disabled = await delivery.disable(using: store)
+        XCTAssertFalse(disabled)
+        XCTAssertEqual(store.stops, store.starts)
+        DeliveryRetry.save(disabled ? nil : .disable, in: defaults)
+        XCTAssertFalse(BackgroundPreference(from: defaults).shouldEnable(for: .requested))
+        XCTAssertEqual(DeliveryRetry.load(enabled: preference.enabled, from: defaults), .disable)
+    }
+
     func testFailedRegistrationSurvivesRelaunchButNeverReopensAfterOptOut() throws {
         let suite = "WatchHealthTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -297,6 +434,31 @@ final class RefreshTests: XCTestCase {
         XCTAssertTrue(waiting.eligible.isEmpty)
         XCTAssertTrue(waiting.isComplete(observed: [], enabled: []))
         XCTAssertTrue(waiting.status.contains("尚未启用"))
+    }
+
+    @MainActor
+    func testDeliveryReinstallsAfterAllTargetsBecomePendingAndOneReturns() async {
+        let store = TestDeliveryStore()
+        let delivery = BackgroundDelivery()
+        let sleep = HealthMetric.sleep.id
+        let all = Set(DeliveryTargets.all.map(\.id))
+        store.pendingReadIDs = all
+        delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+        let waiting = await delivery.enable(using: store)
+        XCTAssertTrue(waiting)
+        XCTAssertEqual(store.starts, 0)
+        XCTAssertTrue(store.registrations.isEmpty)
+        for attempt in 1...2 {
+            store.pendingReadIDs.remove(sleep)
+            delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+            let enabled = await delivery.enable(using: store)
+            XCTAssertTrue(enabled)
+            XCTAssertEqual(store.starts, attempt)
+            XCTAssertEqual(store.registrations, Array(repeating: sleep, count: attempt))
+            store.pendingReadIDs = all
+            delivery.install(using: store, onFailure: { _ in }, onUpdate: { _ in })
+            XCTAssertEqual(store.stops, attempt)
+        }
     }
 
     func testDeliveryEligibilityTracksRecheckedPermissionsWithoutLosingQueuedSignal() {

@@ -114,6 +114,7 @@ struct RecoveryReport: Sendable {
     static let targetDays = 14
 
     let night: NightReading
+    let recentSleep: [SleepSummary]
     let baselineDays: Int
     let pulseBaselineDays: Int
     let hrvBaseline: Double?
@@ -127,7 +128,8 @@ struct RecoveryReport: Sendable {
 
     var level: RecoveryLevel? { score.map { RecoveryLevel(score: $0) } }
 
-    init(newestFirst nights: [NightReading] = []) {
+    init(newestFirst nights: [NightReading] = [], sleepSummaries: [SleepSummary] = []) {
+        recentSleep = Array(sleepSummaries.sorted { $0.endDate > $1.endDate }.prefix(SleepDebt.windowNights))
         let current = nights.first ?? NightReading()
         night = current
         let history = nights.dropFirst().prefix(Self.historyDays)
@@ -202,12 +204,7 @@ enum RecoveryLevel: String, Sendable {
     }
 }
 
-enum DailyState: String, Sendable {
-    case great = "状态很棒"
-    case steady = "状态平稳"
-    case elevated = "压力偏高"
-    case high = "压力很高"
-
+extension DailyState {
     init?(hrvChange: Double?, restingRate: Double?, baseline: Double?) {
         guard let hrvChange, hrvChange.isFinite,
               let rate = DashboardMath.positive(restingRate),

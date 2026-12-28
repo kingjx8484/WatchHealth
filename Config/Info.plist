@@ -19,7 +19,7 @@
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>NSHealthShareUsageDescription</key>
-    <string>读取你选择的睡眠、心率与心率恢复、血氧、体重、日光、锻炼、站立小时、活动摘要与目标等健康数据，在本机计算恢复分、展示习惯和趋势。最近 30 天的采样缓存在本机，心率、睡眠和血氧可后台更新。仅在你选择时导出和分享。</string>
+    <string>读取你选择的睡眠、心率与心率恢复、血氧、体重、日光、锻炼、站立小时、活动摘要与目标等健康数据，在本机计算恢复分、展示习惯和趋势。最近 30 天的采样缓存在本机，心率、睡眠和血氧可后台更新。配对手表安装本应用后可同步恢复分、今日状态、睡眠时长、步数和更新时间。仅在你选择时导出和分享文件。</string>
     <key>NSHealthUpdateUsageDescription</key>
     <string>WatchHealth 当前仅用于查看健康数据，不会向“健康”写入或修改任何记录。</string>
     <key>UIApplicationSceneManifest</key>

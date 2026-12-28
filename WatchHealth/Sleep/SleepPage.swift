@@ -85,7 +85,7 @@ struct SleepPage: View {
                     } else if response != nil, response?.didFail != true {
                         let summary = SleepDebtSummary(debt: data?.debt(goal: goal), through: request.day,
                                                        today: today, calendar: calendar)
-                        SleepDebtCard(goalMinutes: home.goals.binding(for: .sleep), summary: summary)
+                        SleepDebtCard(summary: summary, night: (day: request.day, data: data))
                     }
                     if let score {
                         SleepScoreCard(score: score, goal: goal, expanded: $scoreExpanded).id(SleepEvidence.score)

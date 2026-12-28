@@ -1,6 +1,36 @@
 import Foundation
 import HealthKit
 
+struct BackgroundPreference {
+    private static let key = "WatchHealth.observersRequested"
+    private(set) var enabled: Bool
+
+    init(from defaults: UserDefaults = .standard) {
+        enabled = defaults.bool(forKey: Self.key)
+    }
+
+    mutating func setEnabled(_ value: Bool, in defaults: UserDefaults = .standard) {
+        enabled = value
+        defaults.set(value, forKey: Self.key)
+    }
+
+    func shouldEnable(for access: HealthAccess) -> Bool {
+        enabled && access == .requested
+    }
+
+    func message(access: HealthAccess, retry: DeliveryRetry?, hasSyncFailures: Bool, pendingReadIDs: Set<String>) -> String {
+        if !enabled {
+            return retry == .disable ? "已停止监听，系统投递尚未完全关闭，下拉可重试。" : "后台同步已关闭，仍可在前台刷新。"
+        }
+        if access == .unavailable { return "此设备不支持健康数据后台同步。" }
+        if access == .failed { return "权限检查失败，请解锁后下拉重试。" }
+        if access != .requested { return "等待确认健康数据读取权限。" }
+        if retry == .enable { return "后台更新未能全部启用，解锁后下拉重试。" }
+        if hasSyncFailures { return "有未完成的同步，解锁或回到前台后重试。" }
+        return DeliveryTargets(pendingReadIDs: pendingReadIDs).status
+    }
+}
+
 enum DeliveryRetry: String {
     case enable = "WatchHealth.pendingDeliveryEnable"
     case disable = "WatchHealth.pendingDeliveryDisable"
@@ -17,7 +47,7 @@ enum DeliveryRetry: String {
 }
 
 enum ObserverRestoration: Equatable {
-    case ignore, stop, retry, install(Set<String>)
+    case ignore, stop, retry, install
 
     init(status: ReadAuthorization, enabled: Bool, startedIn: Int, current: Int) {
         guard enabled, startedIn == current else {
@@ -25,7 +55,7 @@ enum ObserverRestoration: Equatable {
             return
         }
         switch status.access {
-        case .requested: self = .install(status.pending)
+        case .requested: self = .install
         case .needsRequest, .unavailable: self = .stop
         case .checking, .failed: self = .retry
         }

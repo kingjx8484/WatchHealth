@@ -1,7 +1,7 @@
 import Foundation
 import HealthKit
 
-enum HealthAccess: Equatable {
+enum HealthAccess: Equatable, Sendable {
     case checking, unavailable, needsRequest, requested, failed
 }
 
@@ -15,20 +15,25 @@ struct ReadAuthorization: Sendable {
     }
 
     init(statuses: [String: HKAuthorizationRequestStatus]) {
-        pending = Set(statuses.filter { $0.value != .unnecessary }.keys)
-        if pending.count < statuses.count {
-            access = .requested
-        } else {
-            access = statuses.values.contains(.shouldRequest) ? .needsRequest : .failed
+        pending = Set(statuses.filter { $0.value == .shouldRequest }.keys)
+        guard !statuses.isEmpty, statuses.values.allSatisfy({ $0 == .unnecessary || $0 == .shouldRequest }) else {
+            access = .failed
+            return
         }
+        access = pending.count == statuses.count ? .needsRequest : .requested
+    }
+
+    func canQuery(_ identifier: String) -> Bool {
+        access == .requested && !pending.contains(identifier)
     }
 }
 
 struct HealthKitManager: Sendable {
     let store: HKHealthStore
-    var pendingReadIDs: Set<String> = []
+    var readAuthorization = ReadAuthorization(access: .checking)
+    var pendingReadIDs: Set<String> { readAuthorization.pending }
 
-    func canQuery(_ type: HKObjectType) -> Bool { !pendingReadIDs.contains(type.identifier) }
+    func canQuery(_ type: HKObjectType) -> Bool { readAuthorization.canQuery(type.identifier) }
 
     static let dashboardReadTypes: Set<HKObjectType> = {
         var types = Set(HealthMetric.all.map { $0.sampleType as HKObjectType })

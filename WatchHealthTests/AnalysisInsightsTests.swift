@@ -86,6 +86,74 @@ final class AnalysisInsightsTests: XCTestCase {
         XCTAssertEqual(history.series(.exercise, in: .month).median, 60)
     }
 
+    func testCompletenessCountsBlockedIndicatorsSeparatelyFromDailyGaps() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(0, 20)], .daylight: [point(0, 0)], .variability: [point(0, 60)]
+        ], failed: [.variability, .exercise], pending: [.exercise, .sleep])
+        let report = insights(history)
+        XCTAssertEqual(report.failed, [.stress, .variability])
+        XCTAssertEqual(report.pending, [.sleep, .exercise])
+        var selection = AnalysisSelection()
+        for metric in AnalysisMetric.allCases {
+            selection.metric = metric
+            let completeness = try XCTUnwrap(trend(history, selection: selection).completeness)
+            XCTAssertEqual(completeness.failedCount, report.failed.count)
+            XCTAssertEqual(completeness.pendingCount, report.pending.count)
+            XCTAssertEqual(completeness.status, "全部 6 项分析指标：读取失败 2 项，待授权 2 项。")
+            switch metric {
+            case .stress, .variability:
+                XCTAssertEqual(completeness.coverage, .failed)
+                XCTAssertTrue(completeness.summary.contains("读取失败"))
+            case .exercise, .sleep:
+                XCTAssertEqual(completeness.coverage, .pending)
+                XCTAssertTrue(completeness.summary.contains("待授权"))
+            case .resting: XCTAssertEqual(completeness.coverage, .days(valid: 0, missing: 7))
+            case .daylight: XCTAssertEqual(completeness.coverage, .days(valid: 1, missing: 6))
+            }
+        }
+    }
+
+    func testBlockedInsightsDoNotAttributeMissingComparisonsToTooFewDays() {
+        let sources: Set<AnalysisMetric> = [.variability, .resting, .sleep, .exercise, .daylight]
+        let failures: [Set<AnalysisMetric>] = [[], [.variability, .exercise], sources]
+        for failed in failures {
+            let history = AnalysisHistory(at: day(0), calendar: calendar, failed: failed, pending: sources.subtracting(failed))
+            let report = insights(history)
+            XCTAssertEqual(report.emptyMessage, "本次没有可读取的分析指标，暂时无法比较。")
+            XCTAssertEqual(report.failed.count + report.pending.count, AnalysisMetric.allCases.count)
+            XCTAssertTrue(report.highlights.isEmpty)
+            XCTAssertNil(report.debt)
+        }
+    }
+
+    func testOneReadableEmptyMetricIsNotAnAllBlockedPeriod() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, failed: [.variability, .resting],
+                                      pending: [.sleep, .exercise])
+        let report = insights(history)
+        XCTAssertEqual(report.failed, [.stress, .variability, .resting])
+        XCTAssertEqual(report.pending, [.sleep, .exercise])
+        XCTAssertEqual(report.emptyMessage, "暂无可比较的指标，每项至少需要 3 天有效记录。")
+        var selection = AnalysisSelection()
+        selection.metric = .daylight
+        let result = trend(history, selection: selection)
+        let completeness = try XCTUnwrap(result.completeness)
+        XCTAssertEqual(completeness.coverage, .days(valid: 0, missing: 7))
+        XCTAssertEqual(completeness.status, "全部 6 项分析指标：读取失败 3 项，待授权 2 项。")
+        XCTAssertEqual(result.message, "近 7 天暂无可读记录")
+    }
+
+    func testCompletenessNeverReusesPreviousDayOrBlockedHistory() {
+        let previous = AnalysisHistory(at: day(-1), calendar: calendar, failed: [.sleep])
+        let current = AnalysisHistory(at: day(0), calendar: calendar, pending: [.exercise])
+        let selection = AnalysisSelection()
+        XCTAssertNil(trend(previous, selection: selection).completeness)
+        for access in [HealthAccess.checking, .unavailable, .failed, .needsRequest] {
+            let result = trend(current, selection: selection, access: access)
+            XCTAssertNil(result.completeness)
+            if access == .failed { XCTAssertTrue(result.message?.contains("权限检查失败") == true) }
+        }
+    }
+
     func testDebtUsesSevenWakeDaysEvenInMonthAndRecalculatesWithoutCountingGaps() throws {
         func night(_ offset: Int, hours: Double) -> SleepSummary {
             let wake = day(offset).addingTimeInterval(5 * 3600)
@@ -100,6 +168,14 @@ final class AnalysisInsightsTests: XCTestCase {
             let debt = try XCTUnwrap(insights(history, period: period).debt)
             XCTAssertEqual(debt.recordedNights, 2)
             XCTAssertEqual(debt.missingLabel, "60 分钟")
+            var selection = AnalysisSelection()
+            selection.metric = .sleep
+            selection.period = period
+            let result = AnalysisTrend(selection: selection, history: history, access: .requested,
+                                       needsAccessGuide: false, at: now, calendar: calendar)
+            let completeness = try XCTUnwrap(result.completeness)
+            let count = period == .week ? 2 : 3
+            XCTAssertEqual(completeness.coverage, .days(valid: count, missing: period.rawValue - count))
         }
         XCTAssertEqual(history.debt(goal: SleepGoal(minutes: 480))?.missingMinutes, 120)
         XCTAssertEqual(history.series(.sleep, in: .week).points.map(\.day), [day(-6), day(0)])

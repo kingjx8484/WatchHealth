@@ -278,6 +278,7 @@ final class TodayCardsTests: XCTestCase {
             XCTAssertTrue(view.readings.snapshots.isEmpty)
             XCTAssertNil(view.readings.dashboard)
             XCTAssertNotNil(view.dashboardMessage)
+            if access == .failed { XCTAssertEqual(view.dashboardMessage, "权限检查失败，请下拉重试") }
             XCTAssertNotNil(view.habitNote)
             XCTAssertNotNil(view.activityNote)
             for message in [view.recoveryMessage, view.stateMessage, view.hrvCaption, view.pulseCaption, view.sleepCaption] {
@@ -334,6 +335,35 @@ final class TodayCardsTests: XCTestCase {
         XCTAssertTrue(state().connected)
         XCTAssertEqual(state().readableCount, 1)
         XCTAssertTrue(state().message.contains("部分查询失败"))
+    }
+
+    func testMixedPendingAndFailedReadDoesNotHideRetryBehindFirstConnection() {
+        let data = readings(Dashboard(failedRecovery: [HealthMetric.sleep.id]))
+        let state = AuthorizationState(access: .requested, readings: data, isRefreshing: false, hasPendingTypes: true)
+        XCTAssertEqual(state.status, "部分读取失败")
+        XCTAssertTrue(state.message.contains("待授权"))
+        XCTAssertTrue(state.message.contains("重试"))
+        XCTAssertTrue(state.requestsAuthorization)
+        let layout = TodayLayout(cards: cards(data), hasPendingTypes: true, baselineDismissed: false, syncMessage: nil)
+        XCTAssertEqual(layout.sections, [.accessGuide, .quickRecords])
+    }
+
+    func testAuthorizationDuringRefreshAndUnavailableDeviceCannotReusePreviousResults() {
+        var data = populated()
+        data.dashboard?.activity.standFailed = true
+        let unavailable = AuthorizationState(access: .unavailable, readings: data, isRefreshing: false, hasPendingTypes: true)
+        XCTAssertEqual(unavailable.readableCount, 0)
+        XCTAssertFalse(unavailable.hasReadFailures)
+        XCTAssertFalse(unavailable.canRequest)
+        XCTAssertFalse(unavailable.hasPendingTypes)
+        data.prepare(for: day, access: .requested)
+        let refreshing = AuthorizationState(access: .requested, readings: data, isRefreshing: true, hasPendingTypes: false)
+        XCTAssertEqual(refreshing.status, "读取中")
+        XCTAssertFalse(refreshing.connected)
+        data.dashboard = Dashboard()
+        let empty = AuthorizationState(access: .requested, readings: data, isRefreshing: false, hasPendingTypes: false)
+        XCTAssertEqual(empty.status, "暂无可读记录")
+        XCTAssertFalse(empty.hasReadFailures)
     }
 
     func testOneNightDisplaysActualValuesWithoutInventingComparisons() {

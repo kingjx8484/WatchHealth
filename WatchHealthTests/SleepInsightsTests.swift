@@ -156,6 +156,159 @@ final class SleepInsightsTests: XCTestCase {
         XCTAssertEqual(SleepScore(stages: half, goal: SleepGoal(minutes: 450), calendar: calendar).duration, 25)
     }
 
+    func testSleepGoalPreviewDoesNotInventDebtOrScoreForMissingStagesNapsOrOngoingSleep() {
+        var change = GoalChange(setting: .sleep, goals: DailyGoals())
+        change.proposed = 480
+        let empty = SleepData(summaries: [night([]), night([segment(.asleepUnspecified, 0, 120)])])
+        let cases: [SleepData?] = [nil, empty]
+        for data in cases {
+            let lines = change.sleepImpact(data: data, through: midnight, today: midnight, calendar: calendar)
+            XCTAssertEqual(lines.first, "截至1月1日 · 近 7 晚有 0 晚记录")
+            XCTAssertTrue(lines.contains { $0.contains("无法估算睡眠债") })
+            XCTAssertTrue(lines.contains { $0.contains("暂无可评分") })
+            XCTAssertFalse(lines.contains { $0.contains("→") })
+        }
+        let nap = SleepData(summaries: [night([segment(.asleepCore, 0, 30)])], mode: .nap)
+        XCTAssertEqual(change.sleepImpact(data: nap, through: midnight, today: midnight, calendar: calendar),
+                       ["小憩不计入夜间睡眠债和参考分。"])
+        let interval = DateInterval(start: date(-360), end: date(60))
+        let ongoing = SleepSummary(segments: [segment(.asleepCore, -60, 120)], within: interval, asOf: date(60))
+        let data = SleepData(summaries: [ongoing, night([segment(.asleepDeep, 0, 120)])])
+        XCTAssertEqual(change.sleepImpact(data: data, through: midnight, today: midnight, calendar: calendar),
+                       ["睡眠仍在记录，结束后再计算睡眠债和参考分。"])
+    }
+
+    func testSettingsSleepPreviewUsesSevenCalendarSlotsAndDoesNotBorrowAnOlderScore() {
+        let now = date(720)
+        let windows = SleepSummary.windows(at: now, count: 8, calendar: calendar)
+        let hours: [Int: Int] = [1: 6, 6: 8, 7: 2]
+        let nights = windows.enumerated().map { index, window -> SleepSummary in
+            guard let duration = hours[index] else { return SleepSummary(segments: [], within: window) }
+            let start = window.start.addingTimeInterval(5 * 3600)
+            let sample = SleepSummary.Segment(stage: .asleepCore, start: start,
+                                              end: start.addingTimeInterval(Double(duration) * 3600))
+            return SleepSummary(segments: [sample], within: window)
+        }
+        let (report, failed) = Dashboard.aggregateRecovery(sleep: .value(nights), hrv: .failed)
+        XCTAssertEqual(report.recentSleep.count, 7)
+        let (reordered, _) = Dashboard.aggregateRecovery(sleep: .value(Array(nights.reversed())))
+        XCTAssertEqual(reordered.recentSleep.map(\.endDate), Array(windows.prefix(7)).map(\.end))
+        XCTAssertNil(reordered.recentSleep.first?.recordedSleepDuration)
+        XCTAssertNil(report.night.seconds)
+        var readings = TodayReadings()
+        readings.prepare(for: DashboardDay(at: now, calendar: calendar), access: .requested)
+        readings.dashboard = Dashboard(recovery: report, failedRecovery: failed)
+        var change = GoalChange(setting: .sleep, goals: DailyGoals())
+        change.proposed = 480
+        let lines = change.healthImpact(readings: readings, access: .requested, pending: [], at: now, calendar: calendar)
+        XCTAssertEqual(lines, ["截至1月1日 · 近 7 晚有 2 晚记录", "其余 5 晚未计入",
+                               "待补时长：60 分钟 → 120 分钟", "该起床日暂无可评分的睡眠分期。"])
+    }
+
+    @MainActor
+    func testConfirmSleepGoalRecalculatesCrossMidnightDebtAndScoreWithoutChangingSamples() async throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = GoalPreferences(defaults: defaults)
+        let sample = night([segment(.asleepCore, -60, 360)])
+        let data = SleepData(summaries: [sample])
+        var change = GoalChange(setting: .sleep, goals: preferences.values)
+        change.proposed = 480
+        let lines = change.sleepImpact(data: data, through: midnight, today: midnight, calendar: calendar)
+        XCTAssertTrue(lines.contains("待补时长：0 分钟 → 60 分钟"))
+        XCTAssertTrue(lines.contains("该起床日的睡眠参考分：100 → 94 分"))
+        XCTAssertEqual(data.debt(goal: preferences.values.sleep)?.missingMinutes, 0)
+        let before = try XCTUnwrap(data.score(goal: preferences.values.sleep, calendar: calendar))
+        XCTAssertEqual(before.total, 100)
+        XCTAssertNil(defaults.object(forKey: SleepGoal.key))
+        preferences.confirm(change)
+        let after = try XCTUnwrap(data.score(goal: preferences.values.sleep, calendar: calendar))
+        XCTAssertEqual(after.total, 94)
+        XCTAssertEqual(after.bedtime, before.bedtime)
+        XCTAssertEqual(after.interruptions, before.interruptions)
+        XCTAssertEqual(data.debt(goal: preferences.values.sleep)?.missingMinutes, 60)
+        XCTAssertEqual(data.stages?.summary.asleepDuration, 25_200)
+        XCTAssertEqual(data.stages?.span.start, date(-60))
+        XCTAssertEqual(data.stages?.span.end, date(360))
+        XCTAssertEqual(GoalPreferences(defaults: defaults).values.sleep.minutes, 480)
+    }
+
+    func testHistoricalSleepPreviewUsesSelectedWakeDayInsteadOfTodaysReport() {
+        let today = night([segment(.asleepDeep, -60, 420)])
+        let prior = SleepSummary(segments: [segment(.asleepCore, -1500, -1140)],
+                                 within: DateInterval(start: date(-1800), end: date(-720)))
+        let (report, _) = Dashboard.aggregateRecovery(sleep: .value([today, prior]))
+        var readings = TodayReadings()
+        readings.prepare(for: DashboardDay(at: midnight, calendar: calendar), access: .requested)
+        readings.dashboard = Dashboard(recovery: report)
+        var change = GoalChange(setting: .sleep, goals: DailyGoals())
+        change.proposed = 480
+        let lines = change.healthImpact(readings: readings, access: .requested, pending: [], at: date(720), calendar: calendar,
+                                        selectedNight: (day: date(-1440), data: SleepData(summaries: [prior])))
+        XCTAssertEqual(lines.first, "截至1969年12月31日 · 近 7 晚有 1 晚记录")
+        XCTAssertTrue(lines.contains("待补时长：60 分钟 → 120 分钟"))
+        XCTAssertTrue(lines.contains("该起床日的睡眠参考分：93 → 88 分"))
+        XCTAssertTrue(change.explanation.contains("按当前目标回算"))
+        let current = change.healthImpact(readings: readings, access: .requested, pending: [], at: date(720), calendar: calendar)
+        XCTAssertEqual(current.first, "截至1月1日 · 近 7 晚有 2 晚记录")
+        XCTAssertTrue(current.contains("该起床日的睡眠参考分：100 → 100 分"))
+    }
+
+    func testEmptySelectedNightDoesNotFallBackToTodaysScoredSleep() {
+        let today = night([segment(.asleepCore, 0, 360)])
+        let (report, _) = Dashboard.aggregateRecovery(sleep: .value([today]))
+        var readings = TodayReadings()
+        readings.prepare(for: DashboardDay(at: midnight, calendar: calendar), access: .requested)
+        readings.dashboard = Dashboard(recovery: report)
+        var change = GoalChange(setting: .sleep, goals: DailyGoals())
+        change.proposed = 480
+        let current = change.healthImpact(readings: readings, access: .requested, pending: [], at: date(720), calendar: calendar)
+        XCTAssertTrue(current.contains("待补时长：60 分钟 → 120 分钟"))
+        let empty = change.healthImpact(readings: readings, access: .requested, pending: [], at: date(720), calendar: calendar,
+                                        selectedNight: (day: date(-1440), data: nil))
+        XCTAssertEqual(empty, ["截至1969年12月31日 · 近 7 晚有 0 晚记录", "近 7 晚暂无可计入的分期，无法估算睡眠债。",
+                               "该起床日暂无可评分的睡眠分期。"])
+        let blocked = change.healthImpact(readings: readings, access: .requested, pending: [HealthMetric.sleep.id],
+                                          at: date(720), calendar: calendar,
+                                          selectedNight: (day: midnight, data: SleepData(summaries: [today])))
+        XCTAssertEqual(blocked, ["睡眠记录待授权，暂时无法预览。"])
+    }
+
+    func testSleepGoalPreviewPreservesExactMinuteAndSubminuteDebtThresholds() {
+        var change = GoalChange(setting: .sleep, goals: DailyGoals())
+        change.proposed = 390
+        for (shortfall, label) in [(0, "0 分钟"), (1, "不足 1 分钟"), (59, "不足 1 分钟"), (60, "1 分钟")] {
+            let sample = SleepSummary.Segment(stage: .asleepCore, start: date(-60),
+                                              end: date(360).addingTimeInterval(-Double(shortfall)))
+            let data = SleepData(summaries: [night([sample])])
+            let lines = change.sleepImpact(data: data, through: midnight, today: midnight, calendar: calendar)
+            XCTAssertTrue(lines.contains("待补时长：\(label) → 0 分钟"))
+        }
+    }
+
+    func testSleepPreviewRejectsStaleDayAndDistinguishesPendingFailureAndLoading() {
+        var change = GoalChange(setting: .sleep, goals: DailyGoals())
+        change.proposed = 480
+        var readings = TodayReadings()
+        readings.prepare(for: DashboardDay(at: midnight, calendar: calendar), access: .requested)
+        func preview(_ access: HealthAccess, pending: Set<String> = [], at now: Date) -> [String] {
+            change.healthImpact(readings: readings, access: access, pending: pending, at: now, calendar: calendar)
+        }
+        XCTAssertEqual(preview(.requested, at: midnight), ["正在读取夜间睡眠记录…"])
+        readings.dashboard = Dashboard(failedRecovery: [HealthMetric.sleep.id])
+        XCTAssertEqual(preview(.requested, at: midnight), ["夜间睡眠读取失败，请返回后下拉重试。"])
+        let (report, _) = Dashboard.aggregateRecovery(sleep: .value([night([segment(.asleepCore, -60, 360)])]))
+        readings.dashboard = Dashboard(recovery: report)
+        XCTAssertEqual(preview(.requested, pending: [HealthMetric.sleep.id], at: midnight), ["睡眠记录待授权，暂时无法预览。"])
+        XCTAssertEqual(preview(.requested, at: date(1440)), ["正在更新今天的记录…"])
+        for access in [HealthAccess.checking, .failed, .unavailable, .needsRequest] {
+            let lines = preview(access, at: midnight)
+            XCTAssertEqual(lines.count, 1)
+            XCTAssertFalse(lines.contains { $0.contains("→") })
+        }
+    }
+
     func testDebtSummaryShowsSelectedCutoffAndOnlyTwoRecordedNights() {
         let debt = SleepDebt(newestFirst: [nil, 21_600, nil, nil, 25_200, nil, nil, 3_600], goal: SleepGoal())
         let summary = SleepDebtSummary(debt: debt, through: midnight, today: date(600), calendar: calendar)

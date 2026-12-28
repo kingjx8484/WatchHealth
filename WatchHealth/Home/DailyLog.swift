@@ -55,9 +55,17 @@ final class DailyLog {
         date = now
         let key = CheckIns.dayKey(at: now, timeZone: timeZone)
         loadedKey = key
-        counts = CheckIns(cups: defaults.integer(forKey: key + ".cups"),
-                          breaths: defaults.integer(forKey: key + ".breaths"))
+        counts = storedCounts(for: key)
         return key
+    }
+
+    private func storedCounts(for key: String) -> CheckIns {
+        CheckIns(cups: defaults.integer(forKey: key + ".cups"), breaths: defaults.integer(forKey: key + ".breaths"))
+    }
+
+    func previewCounts(at now: Date, timeZone: TimeZone = .current) -> CheckIns {
+        let key = CheckIns.dayKey(at: now, timeZone: timeZone)
+        return key == loadedKey ? counts : storedCounts(for: key)
     }
 
     func isCurrent(at now: Date, timeZone: TimeZone = .current) -> Bool {

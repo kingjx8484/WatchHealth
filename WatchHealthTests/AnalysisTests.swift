@@ -103,6 +103,102 @@ final class AnalysisTests: XCTestCase {
                       at: day(0), calendar: calendar)
     }
 
+    func testCompletenessCountsEmptyWindowsOnlyAfterSuccessfulRead() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar)
+        var selection = AnalysisSelection()
+        XCTAssertNil(trend(selection, history: nil).completeness)
+        for period in TrendPeriod.allCases {
+            selection.period = period
+            for metric in AnalysisMetric.allCases {
+                selection.metric = metric
+                let completeness = try XCTUnwrap(trend(selection, history: history).completeness)
+                XCTAssertEqual(completeness.totalDays, period.rawValue)
+                XCTAssertEqual(completeness.coverage, .days(valid: 0, missing: period.rawValue))
+                XCTAssertEqual(completeness.failedCount, 0)
+                XCTAssertEqual(completeness.pendingCount, 0)
+            }
+        }
+    }
+
+    func testCompletenessUsesSelectedWindowRealZeroAndGapsWithoutFillingMedian() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(-30, 120), point(-29, 60), point(-7, 30), point(-3, 0), point(-1, -2), point(0, .nan)]
+        ])
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        let week = trend(selection, history: history)
+        let weekly = try XCTUnwrap(week.completeness)
+        XCTAssertEqual(weekly.coverage, .days(valid: 1, missing: 6))
+        XCTAssertEqual(weekly.summary, "有效 1 天 · 缺失 6 天")
+        XCTAssertEqual(week.series.median, 0)
+        selection.period = .month
+        let month = trend(selection, history: history)
+        let monthly = try XCTUnwrap(month.completeness)
+        XCTAssertEqual(monthly.totalDays, 30)
+        XCTAssertEqual(monthly.coverage, .days(valid: 3, missing: 27))
+        XCTAssertEqual(month.series.median, 30)
+        XCTAssertEqual(month.series.range, 0...60)
+    }
+
+    func testCompletenessCountsEachRecordedZeroDayOnceAcrossFullWindows() throws {
+        let input = (-29...0).map { point($0, 0) } + [point(-30, 90), point(0, 0)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: input])
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        for period in TrendPeriod.allCases {
+            selection.period = period
+            let result = trend(selection, history: history)
+            let coverage = try XCTUnwrap(result.completeness)
+            XCTAssertEqual(coverage.coverage, .days(valid: period.rawValue, missing: 0))
+            XCTAssertEqual(result.series.points.first?.day, day(1 - period.rawValue))
+            XCTAssertEqual(result.series.range, 0...0)
+            XCTAssertEqual(result.series.median, 0)
+            XCTAssertNil(result.message)
+            XCTAssertFalse(result.showsEmptyExerciseList)
+            XCTAssertEqual(result.readings(goals: DailyGoals()).exerciseSummary,
+                           "近 \(period.rawValue) 天有 \(period.rawValue) 天记录，0 天达成个人目标（每天 30 分钟）。")
+        }
+    }
+
+    func testCompletenessUsesLocalDaysAcrossDSTAndStopsAtReadTime() throws {
+        var local = calendar
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let now = try XCTUnwrap(local.date(from: DateComponents(year: 2024, month: 3, day: 12, hour: 14)))
+        let dates = TrendPeriod.week.dates(endingAt: now, calendar: local)
+        let first = try XCTUnwrap(dates.first)
+        let last = try XCTUnwrap(dates.last)
+        XCTAssertEqual(last.timeIntervalSince(first), 143.0 * 3600)
+        let input = (Array(dates.dropLast()) + [now.addingTimeInterval(1)]).map {
+            MetricTrend.Point(day: $0, value: 5, minimum: nil, maximum: nil, series: 0)
+        }
+        var selection = AnalysisSelection()
+        selection.metric = .daylight
+        for period in TrendPeriod.allCases {
+            selection.period = period
+            let history = AnalysisHistory(at: now, calendar: local, daily: [.daylight: input])
+            let result = AnalysisTrend(selection: selection, history: history, access: .requested,
+                                       needsAccessGuide: false, at: now, calendar: local)
+            let completeness = try XCTUnwrap(result.completeness)
+            XCTAssertEqual(completeness.totalDays, period.rawValue)
+            XCTAssertEqual(completeness.coverage, .days(valid: 6, missing: period.rawValue - 6))
+            XCTAssertEqual(result.series.points.map(\.day), Array(dates.dropLast()))
+        }
+    }
+
+    func testCompletenessCountsComputedZeroStressButNotDaysWithoutBaseline() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .variability: [point(-3, 40), point(-2, 40), point(-1, 40), point(0, 80)]
+        ])
+        var selection = AnalysisSelection()
+        let stress = trend(selection, history: history)
+        XCTAssertEqual(stress.series.median, 0)
+        let calculated = try XCTUnwrap(stress.completeness)
+        XCTAssertEqual(calculated.coverage, .days(valid: 1, missing: 6))
+        selection.metric = .variability
+        let source = try XCTUnwrap(trend(selection, history: history).completeness)
+        XCTAssertEqual(source.coverage, .days(valid: 4, missing: 3))
+    }
+
     func testGridAndMenuShareSelectionAndGridCollapsesEvenWhenReselecting() {
         var selection = AnalysisSelection()
         XCTAssertFalse(selection.gridExpanded)
@@ -190,6 +286,9 @@ final class AnalysisTests: XCTestCase {
         for access in [HealthAccess.checking, .failed, .unavailable, .needsRequest] {
             let blocked = trend(selection, history: history, access: access, needsGuide: true)
             XCTAssertNotNil(blocked.message)
+            if access == .unavailable { XCTAssertEqual(blocked.message, "此设备不支持读取健康数据，无法显示趋势。") }
+            if access == .needsRequest { XCTAssertEqual(blocked.message, "获得读取权限后可查看趋势。") }
+            XCTAssertNil(blocked.completeness)
             XCTAssertTrue(blocked.series.points.isEmpty)
             XCTAssertNil(blocked.series.median)
             XCTAssertNil(blocked.rangeLabel)

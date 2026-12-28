@@ -100,8 +100,10 @@ final class HomeModel {
     private var reports = ReportVersions()
     private let cache = SampleCache()
     private let delivery = BackgroundDelivery()
-    private static let observerKey = "WatchHealth.observersRequested"
-    private(set) var backgroundEnabled = UserDefaults.standard.bool(forKey: HomeModel.observerKey)
+    private let watchSender = WatchSnapshotSender()
+    @ObservationIgnored private var watchGate = WatchSnapshotGate()
+    private var background = BackgroundPreference()
+    var backgroundEnabled: Bool { background.enabled }
     private(set) var updatingDelivery = false
     private static let retryKey = "WatchHealth.pendingSyncs"
     @ObservationIgnored private var maintenance: Task<Void, Never>?
@@ -115,13 +117,14 @@ final class HomeModel {
             }
         }
     }
-    private var pendingDelivery = DeliveryRetry.load(enabled: UserDefaults.standard.bool(forKey: HomeModel.observerKey)) {
+    private var pendingDelivery = DeliveryRetry.load(enabled: BackgroundPreference().enabled) {
         didSet { DeliveryRetry.save(pendingDelivery) }
     }
     private var deliveryUnavailable: Bool { pendingDelivery != nil }
     private(set) var generation = 0
     private var revisions: [String: Int] = [:]
     private(set) var access: HealthAccess = .checking
+    var currentReadings: TodayReadings { readings.visible(for: DashboardDay(at: Date()), access: access) }
     var snapshots: [String: MetricSnapshot] { readings.snapshots }
     var isRefreshing: Bool { refreshes.isRunning }
     private var hasSyncFailures: Bool { !failedSyncs.isSubset(of: manager?.pendingReadIDs ?? []) }
@@ -134,26 +137,20 @@ final class HomeModel {
 
     var backgroundMessage: String {
         if updatingDelivery { return "正在更新后台设置…" }
-        if !backgroundEnabled {
-            return deliveryUnavailable ? "已停止监听，系统投递尚未完全关闭，下拉可重试。" : "后台同步已关闭，仍可在前台刷新。"
-        }
-        if deliveryUnavailable { return "部分后台更新未能启用，解锁后下拉重试。" }
-        if access != .requested { return "等待确认健康数据读取权限。" }
-        if hasSyncFailures { return "有未完成的同步，解锁或回到前台后重试。" }
-        return DeliveryTargets(pendingReadIDs: manager?.pendingReadIDs ?? []).status
+        return background.message(access: access, retry: pendingDelivery, hasSyncFailures: hasSyncFailures,
+                                  pendingReadIDs: manager?.pendingReadIDs ?? [])
     }
 
     var authorization: AuthorizationState {
-        AuthorizationState(access: access, readings: readings, isRefreshing: isRefreshing,
-                           hasPendingTypes: access == .requested && manager?.pendingReadIDs.isEmpty == false)
+        AuthorizationState(access: access, readings: currentReadings, isRefreshing: isRefreshing,
+                           hasPendingTypes: manager?.pendingReadIDs.isEmpty == false)
     }
 
     var needsAccessGuide: Bool { authorization.needsGuide }
 
     func setBackgroundEnabled(_ enabled: Bool) async {
         guard !updatingDelivery, let manager, !enabled || access == .requested else { return }
-        backgroundEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: Self.observerKey)
+        background.setEnabled(enabled)
         await updateDelivery(enabled ? .enable : .disable, using: manager)
     }
 
@@ -180,6 +177,14 @@ final class HomeModel {
         }
     }
 
+    private func applyAuthorization(_ status: ReadAuthorization, to source: HealthKitManager) -> HealthKitManager {
+        exports.revalidate(status)
+        var updated = source
+        updated.readAuthorization = status
+        manager = updated
+        return updated
+    }
+
     func retryPendingSyncs() async {
         guard var manager else { return }
         guard backgroundEnabled else {
@@ -192,19 +197,14 @@ final class HomeModel {
             let status = await manager.accessStatus()
             guard !Task.isCancelled, !isRefreshing, access != .requested else { return }
             let plan = ObserverRestoration(status: status, enabled: backgroundEnabled, startedIn: startedIn, current: generation)
-            switch plan {
-            case .ignore: return
-            case .stop, .retry:
-                exports.revalidate(status)
+            guard plan != .ignore else { return }
+            manager = applyAuthorization(status, to: manager)
+            guard plan == .install else {
                 delivery.stopObservers(using: manager)
                 pendingDelivery = plan == .retry ? .enable : nil
                 return
-            case .install(let pendingIDs):
-                exports.revalidate(status)
-                manager.pendingReadIDs = pendingIDs
-                self.manager = manager
-                if pendingDelivery != .enable || updatingDelivery { installObservers(using: manager) }
             }
+            if pendingDelivery != .enable || updatingDelivery { installObservers(using: manager) }
         }
         if pendingDelivery == .enable { await updateDelivery(.enable, using: manager) }
         for metric in HealthMetric.all where failedSyncs.contains(metric.id) {
@@ -231,6 +231,12 @@ final class HomeModel {
         let dashboard = await manager.dashboard(at: now)
         guard !Task.isCancelled, revision == reports[.dashboard], canPublish(startedIn) else { return }
         readings.dashboard = dashboard
+        if watchGate.finishDashboard(revision: revision) { publishWatchSnapshot() }
+    }
+
+    private func publishWatchSnapshot() {
+        guard let snapshot = WatchSnapshot(readings: readings, access: access, at: Date()) else { return }
+        watchSender.send(snapshot)
     }
 
     func refreshIfDayChanged() async {
@@ -250,6 +256,7 @@ final class HomeModel {
         for (identifier, work) in pending where !signals.hasObserver(identifier) { work.cancel() }
         exports.discardPrepared()
         generation += 1
+        watchGate = WatchSnapshotGate()
         readings = TodayReadings()
         access = .checking
     }
@@ -261,6 +268,7 @@ final class HomeModel {
         guard let manager else {
             exports.finishSharing()
             access = .unavailable
+            watchSender.send(.empty(at: Date()))
             return
         }
         await refreshes.submit(requestAccess: requestAccess) { [self] request in
@@ -275,19 +283,17 @@ final class HomeModel {
     private func refreshAll(using source: HealthKitManager, requestAccess: Bool) async {
         let startedIn = generation
         if !backgroundEnabled && deliveryUnavailable {
-            await setBackgroundEnabled(false)
+            await updateDelivery(.disable, using: source)
             guard startedIn == generation, !Task.isCancelled else { return }
         }
         let status = await source.accessStatus(requestAccess: requestAccess)
         guard startedIn == generation, !Task.isCancelled else { return }
-        exports.revalidate(status)
-        var manager = source
-        manager.pendingReadIDs = status.pending
-        self.manager = manager
+        let manager = applyAuthorization(status, to: source)
         access = status.access
         let now = Date()
         readings.prepare(for: DashboardDay(at: now), access: access)
         guard access == .requested else {
+            watchSender.send(.empty(at: now))
             if backgroundEnabled {
                 delivery.stopObservers(using: manager)
                 pendingDelivery = access == .failed ? .enable : nil
@@ -298,10 +304,12 @@ final class HomeModel {
 
         log.load(at: now)
         reports.refresh()
-        if backgroundEnabled && updatingDelivery {
-            installObservers(using: manager)
-        } else if backgroundEnabled || UserDefaults.standard.object(forKey: Self.observerKey) == nil {
-            await setBackgroundEnabled(true)
+        if background.shouldEnable(for: access) {
+            if updatingDelivery {
+                installObservers(using: manager)
+            } else {
+                await updateDelivery(.enable, using: manager)
+            }
         }
         for metric in HealthMetric.all {
             guard startedIn == generation, !Task.isCancelled, !refreshes.hasPending else { return }
@@ -312,6 +320,7 @@ final class HomeModel {
             await synchronize(metric, pass: .foreground)
         }
         guard canPublish(startedIn), !Task.isCancelled, !refreshes.hasPending else { return }
+        if watchGate.finishMetrics(currentRevision: reports[.dashboard]) { publishWatchSnapshot() }
         maintenance = Task(priority: .utility) { @MainActor [self] in
             for metric in HealthMetric.all {
                 guard canPublish(startedIn), !Task.isCancelled else { return }

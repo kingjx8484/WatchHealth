@@ -152,10 +152,9 @@ struct ActivityReadings: Sendable {
     var standFailed = false
     var failed: Bool { summaryFailed || standFailed }
 
-    var readableTypeCount: Int {
-        let summary = calories != nil || minutes != nil || moveMinutes != nil || (hours != nil && !standFromSamples)
-        return (summary ? 1 : 0) + (standFromSamples && hours != nil ? 1 : 0)
-    }
+    var hasSummary: Bool { calories != nil || minutes != nil || moveMinutes != nil || (hours != nil && !standFromSamples) }
+    var hasStandSamples: Bool { standFromSamples && hours != nil }
+    var readableTypeCount: Int { (hasSummary ? 1 : 0) + (hasStandSamples ? 1 : 0) }
 
     static func stoodHours(_ samples: [(date: Date, stood: Bool)], calendar: Calendar) -> Double? {
         guard !samples.isEmpty else { return nil }

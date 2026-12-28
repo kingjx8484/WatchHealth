@@ -217,6 +217,27 @@ private struct AnalysisTrendCard: View {
                     TrendReadingList(readings: readings, selection: $selectedDay)
                 }
                 Text(metric.explanation).font(.caption).foregroundStyle(HealthStyle.muted).lineSpacing(3)
+                if let completeness = trend.completeness {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("数据完整度 · 近 \(completeness.totalDays) 天").font(.subheadline.bold())
+                        Text(completeness.summary).font(.subheadline)
+                        Text(completeness.status)
+                        if case .days = completeness.coverage {
+                            Text("今天仅统计至读取时。中位数和范围只用有效日，缺失不补零。")
+                            if metric == .exercise || metric == .daylight || metric == .stress {
+                                Text("有记录的零值也算有效。")
+                            }
+                            if metric == .stress {
+                                Text("基线不足、无法计算压力分的日期也计为缺失。")
+                            } else if metric == .sleep {
+                                Text("按起床日计，睡眠债另按近 \(SleepDebt.windowNights) 晚计算。")
+                            }
+                        }
+                    }
+                    .font(.caption).foregroundStyle(HealthStyle.muted).monospacedDigit()
+                    .accessibilityElement(children: .combine)
+                }
             }
         }
         .onChange(of: metric) { selectedDay = nil }

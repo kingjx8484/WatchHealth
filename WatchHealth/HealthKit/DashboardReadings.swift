@@ -42,8 +42,9 @@ extension Dashboard {
         if sleep.didFail { failed.insert(HealthMetric.sleep.id) }
         if hrv.didFail { failed.insert(HKQuantityTypeIdentifier.heartRateVariabilitySDNN.rawValue) }
         if heartRate.didFail { failed.insert(HKQuantityTypeIdentifier.heartRate.rawValue) }
-        let records = NightReading.aggregate(nights: sleep.payload ?? [], hrv: hrv.payload ?? [], heartRate: heartRate.payload ?? [])
-        return (RecoveryReport(newestFirst: records), failed)
+        let nights = sleep.payload ?? []
+        let records = NightReading.aggregate(nights: nights, hrv: hrv.payload ?? [], heartRate: heartRate.payload ?? [])
+        return (RecoveryReport(newestFirst: records, sleepSummaries: nights), failed)
     }
 }
 

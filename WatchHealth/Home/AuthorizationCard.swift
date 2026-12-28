@@ -10,6 +10,7 @@ struct AuthorizationState: Equatable {
     var connected: Bool { access == .requested && readableCount > 0 }
     var needsGuide: Bool { hasPendingTypes || access != .requested || (!isRefreshing && !connected) }
     var canRequest: Bool { !isRefreshing && (access == .needsRequest || access == .failed || access == .requested) }
+    var requestsAuthorization: Bool { access == .needsRequest || (access == .requested && hasPendingTypes) }
 
     var status: String {
         switch access {
@@ -17,6 +18,7 @@ struct AuthorizationState: Equatable {
         case .unavailable: return "设备不支持"
         case .needsRequest: return "待授权"
         case .requested:
+            if hasPendingTypes && hasReadFailures && !isRefreshing { return "部分读取失败" }
             if hasPendingTypes { return "部分待授权" }
             if connected { return "已连接" }
             if isRefreshing { return "读取中" }
@@ -31,6 +33,9 @@ struct AuthorizationState: Equatable {
         case .unavailable: return "此设备无法访问健康数据。喝水和慢呼吸仍可在本机记录。"
         case .needsRequest: return "选择允许读取的指标。应用不会向“健康”写入或修改数据。"
         case .requested:
+            if hasPendingTypes && hasReadFailures && !isRefreshing {
+                return "部分查询失败，请解锁后下拉重试。另有项目待授权，可继续选择读取项目。"
+            }
             if hasPendingTypes { return "有项目尚待确认，已询问过的项目仍可读取。可继续选择允许读取的项目。" }
             if hasReadFailures && !isRefreshing {
                 return connected ? "本次读到 \(readableCount) 种健康记录，部分查询失败，请解锁后下拉重试。"
@@ -45,14 +50,11 @@ struct AuthorizationState: Equatable {
 
 extension AuthorizationState {
     init(access: HealthAccess, readings: TodayReadings, isRefreshing: Bool, hasPendingTypes: Bool) {
-        let count = readings.readableCount
-        let dashboard = readings.dashboard
-        let awaitingReport = access == .requested && !hasPendingTypes && count == 0 && dashboard == nil
-        let failed = readings.snapshots.values.contains { $0.latest.didFail || $0.today.didFail }
-            || dashboard?.activity.failed == true || dashboard?.failedHistory.isEmpty == false
-            || dashboard?.failedRecovery.isEmpty == false
+        let count = access == .requested ? readings.readableCount : 0
+        let awaitingReport = access == .requested && !hasPendingTypes && count == 0 && readings.dashboard == nil
         self.init(access: access, readableCount: count, isRefreshing: isRefreshing || awaitingReport,
-                  hasPendingTypes: hasPendingTypes, hasReadFailures: failed)
+                  hasPendingTypes: access == .requested && hasPendingTypes,
+                  hasReadFailures: access == .requested && readings.hasReadFailures)
     }
 }
 
@@ -60,6 +62,7 @@ struct AuthorizationCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var expanded = false
     let state: AuthorizationState
+    var onReadStatus: (() -> Void)? = nil
     let onAction: () -> Void
 
     var body: some View {
@@ -87,6 +90,17 @@ struct AuthorizationCard: View {
                 } else if state.access == .needsRequest || state.access == .failed {
                     requestButton
                 }
+                if let onReadStatus {
+                    Divider()
+                    Button(action: onReadStatus) {
+                        HStack {
+                            Label("查看读取状态", systemImage: "list.bullet.clipboard")
+                            Spacer()
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
+                        }
+                        .font(.subheadline.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                }
             }
         }
     }
@@ -102,7 +116,7 @@ struct AuthorizationCard: View {
 
     private var requestButton: some View {
         Button(action: onAction) {
-            Text(state.access == .requested && !state.hasPendingTypes ? "重新检查读取权限" : "请求读取授权")
+            Text(state.requestsAuthorization ? "请求读取授权" : "重新检查读取权限")
                 .font(.subheadline.bold()).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 32)
         }
         .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)

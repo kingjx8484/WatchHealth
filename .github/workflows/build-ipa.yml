@@ -58,7 +58,15 @@ jobs:
           name: WatchHealth-unsigned-ipa
           path: WatchHealth-unsigned.ipa
 
-      - name: Publish release
+      - name: Publish build log release
+        if: always()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: WatchHealth build ${{ github.run_number }}
+          files: build.log
+
+      - name: Publish IPA release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}

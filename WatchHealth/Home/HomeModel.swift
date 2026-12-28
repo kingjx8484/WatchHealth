@@ -276,8 +276,32 @@ final class HomeModel {
     }
 
     private func publishWatchSnapshot() {
-        guard let snapshot = WatchSnapshot(readings: readings, access: access, at: Date()) else { return }
+        guard let snapshot = WatchSnapshot(readings: readings, access: access, at: Date(), goals: goals.values,
+                                           pending: manager?.pendingReadIDs ?? []) else { return }
         watchSender.send(snapshot)
+    }
+
+    func confirmGoal(_ change: GoalChange) {
+        guard change.canConfirm(in: goals.values) else { return }
+        goals.confirm(change)
+        if change.setting == .sleep, watchGate.isReady(revision: reports[.dashboard]) { publishWatchSnapshot() }
+    }
+
+    func prepareWatch() {
+        watchSender.prepare(log: log, goals: goals)
+    }
+
+    func publishWater() {
+        watchSender.publishWater()
+    }
+
+    func changeDrink(_ milliliters: Int?) {
+        let now = Date()
+        log.record(at: now) { counts in
+            if let milliliters { counts.drink(milliliters, at: now) }
+            else { counts.undoDrink() }
+        }
+        publishWater()
     }
 
     private func scheduleWatchDependencies() {
@@ -289,7 +313,8 @@ final class HomeModel {
         watchDependencies = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: Self.observerDelay) } catch { return }
             guard let self else { return }
-            let identifiers = [HKQuantityTypeIdentifier.stepCount.rawValue, HKQuantityTypeIdentifier.restingHeartRate.rawValue]
+            let identifiers = [HKQuantityTypeIdentifier.stepCount.rawValue, HKQuantityTypeIdentifier.restingHeartRate.rawValue,
+                               HKQuantityTypeIdentifier.activeEnergyBurned.rawValue, HKQuantityTypeIdentifier.appleExerciseTime.rawValue]
             for metric in HealthMetric.all where identifiers.contains(metric.id) && manager.canQuery(metric.sampleType) {
                 guard !Task.isCancelled, self.canPublish(startedIn), revision == self.reports[.dashboard] else { return }
                 await self.loadSnapshot(metric, using: manager)
@@ -331,10 +356,11 @@ final class HomeModel {
         if requestAccess { passiveAccess.cancel() }
         invalidateReadings()
         log.load(at: Date())
+        publishWater()
         guard let manager else {
             exports.finishSharing()
             access = .unavailable
-            watchSender.send(.empty(at: Date()))
+            watchSender.send(.clear(for: access, at: Date()))
             return
         }
         await refreshes.submit(requestAccess: requestAccess) { [self] request in
@@ -364,7 +390,7 @@ final class HomeModel {
         let now = Date()
         readings.prepare(for: DashboardDay(at: now), access: access)
         guard access == .requested else {
-            watchSender.send(.empty(at: now))
+            watchSender.send(.clear(for: access, at: now))
             if backgroundEnabled {
                 delivery.stopObservers(using: manager)
                 pendingDelivery = access == .failed ? .enable : nil

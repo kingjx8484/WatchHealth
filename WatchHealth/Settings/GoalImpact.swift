@@ -6,17 +6,17 @@ extension GoalChange {
 
     var explanation: String {
         switch setting {
-        case .cup: return "按新容量换算今天已记的杯数，杯数和每日喝水目标不变。"
+        case .cup: return "与“今日”喝水卡共用下一杯容量。已记的每笔毫升数和每日喝水目标不变，手表单独记住档位。"
         case .sleep: return "睡眠债、睡眠参考分和今日习惯按新目标重算。历史睡眠也按当前目标回算，实际睡眠时长不变。"
         case .exercise: return "这里按今日习惯预览，优先使用活动圆环汇总。分析页按每日累计锻炼时间判断。两处都按新目标重算，不改变系统活动圆环目标。"
         case .steps, .daylight, .water: return ""
         }
     }
 
-    func waterImpact(counts: CheckIns) -> String {
-        let before = MetricFormatter.number(counts.water(using: original).value)
-        let after = MetricFormatter.number(counts.water(using: preview).value)
-        return "今天已记 \(counts.cups) 杯：\(before) → \(after) 毫升"
+    func waterImpact(counts: CheckIns?) -> String {
+        guard let counts else { return "今日喝水记录读取失败。下一杯：\(original[.cup]) → \(preview[.cup]) 毫升" }
+        let amount = MetricFormatter.number(counts.water(using: original).value)
+        return "今天已记 \(counts.cups) 杯，共 \(amount) 毫升。下一杯：\(original[.cup]) → \(preview[.cup]) 毫升"
     }
 
     func healthImpact(readings: TodayReadings, access: HealthAccess, pending: Set<String>,

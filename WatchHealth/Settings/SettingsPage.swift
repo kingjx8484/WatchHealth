@@ -40,6 +40,7 @@ struct SettingsPage: View {
         }
         .foregroundStyle(HealthStyle.ink)
         .refreshable { await home.refresh() }
+        .onChange(of: home.goals[.water]) { home.publishWater() }
         .sheet(isPresented: $showsReadStatus) { HealthReadStatusView() }
         .sheet(item: $editingGoal) { setting in
             GoalEditor(setting: setting, goals: home.goals.values)
@@ -85,7 +86,9 @@ struct SettingsPage: View {
                 LabeledContent("应用版本", value: "\(version)（\(build)）").monospacedDigit()
                 Divider()
                 Label("数据保存在你的设备上", systemImage: "lock.shield.fill").font(.subheadline.bold())
-                Text("只读取你允许的健康记录。手机在本机计算，向已安装本应用的配对手表同步恢复分、今日状态、睡眠时长、步数和更新时间，供手表和表盘显示。应用不会联网上传数据，导出文件仅由你主动分享。")
+                Text("手机只读你允许的健康记录。恢复分参考夜间数据，睡眠参考分使用已确认的时长目标。压力参考比较今天的心率变异性日均值与此前 28 天的个人记录，不是实时测量或医学诊断。")
+                    .font(.subheadline).foregroundStyle(HealthStyle.muted)
+                Text("配对手表接收恢复分、睡眠分和时长、压力参考分、心率变异性日均值、今日状态、步数、活动圆环和报告时间。表盘只读手表上的健康摘要。喝水进度单独同步，喝水和慢呼吸由手机逐笔保存，不写入健康。应用不会联网上传数据，导出文件仅由你主动分享。")
                     .font(.subheadline).foregroundStyle(HealthStyle.muted)
             }
         }

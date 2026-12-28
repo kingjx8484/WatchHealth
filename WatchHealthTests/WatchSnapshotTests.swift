@@ -192,7 +192,7 @@ final class WatchSnapshotTests: XCTestCase {
         XCTAssertEqual(value.stepsText, "123456 步")
         XCTAssertEqual(display.compactText, "100")
         XCTAssertEqual(display.compactInlineText, "恢复 100")
-        XCTAssertEqual(display.complicationLabel, "恢复分 100")
+        XCTAssertEqual(display.complicationLabel, "恢复分 100，绿区 · 黄金恢复")
         XCTAssertEqual(display.updatedAt, now)
     }
 
@@ -202,7 +202,7 @@ final class WatchSnapshotTests: XCTestCase {
             let display = WatchSnapshotDisplay(date: now, snapshot: value)
             XCTAssertEqual(display.compactText, String(score))
             XCTAssertTrue(display.compactInlineText.hasSuffix(" \(score)"))
-            XCTAssertEqual(display.complicationLabel, "恢复分 \(score)")
+            XCTAssertEqual(display.complicationLabel, "恢复分 \(score)，\(value.recoveryText)")
             XCTAssertEqual(display.updatedAt, now)
             let expired = WatchSnapshotDisplay(date: now.addingTimeInterval(2 * 86400), snapshot: value)
             XCTAssertEqual(expired.compactText, "已过期")
@@ -224,7 +224,7 @@ final class WatchSnapshotTests: XCTestCase {
         XCTAssertTrue(waiting.complicationLabel.contains("配对手机"))
         XCTAssertTrue(empty.complicationLabel.contains("读取权限"))
         XCTAssertEqual(partial.complicationLabel, "暂无恢复分")
-        XCTAssertEqual(zero.complicationLabel, "恢复分 0")
+        XCTAssertEqual(zero.complicationLabel, "恢复分 0，红区 · 恢复不足")
     }
 
     func testChangingWatchTimeZoneExpiresAllVisibleAndSpokenScoreDetailsAtLocalMidnight() throws {
@@ -641,6 +641,9 @@ final class WatchSnapshotTests: XCTestCase {
         XCTAssertNil(result.steps)
         XCTAssertEqual(result.sleepMinutes, 0)
         XCTAssertEqual(result.sleepText, "不足1分钟")
+        XCTAssertEqual(result.sleepOngoing, true)
+        XCTAssertNil(result.sleepScore)
+        XCTAssertEqual(result.sleepGlance, "记录中")
         XCTAssertTrue(result.isVisible(at: now))
     }
 
@@ -672,7 +675,7 @@ final class WatchSnapshotTests: XCTestCase {
         readings.snapshots[HKQuantityTypeIdentifier.restingHeartRate.rawValue] = missing
         XCTAssertNil(WatchSnapshot(readings: readings, access: .requested, at: now))
         readings.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = missing
-        XCTAssertEqual(WatchSnapshot(readings: readings, access: .requested, at: now), WatchSnapshot.empty(at: now))
+        XCTAssertEqual(WatchSnapshot(readings: readings, access: .requested, at: now), WatchSnapshot.clear(at: now))
         XCTAssertNil(WatchSnapshot(readings: readings, access: .failed, at: now))
         XCTAssertNil(WatchSnapshot(readings: readings, access: .requested, at: now.addingTimeInterval(86400)))
         readings.dashboard = nil

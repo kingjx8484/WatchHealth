@@ -33,6 +33,7 @@ struct BreathingView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var session = BreathingSession()
+    @State private var recorded = false
     let log: DailyLog
 
     var body: some View {
@@ -70,7 +71,7 @@ struct BreathingView: View {
             if session.finished {
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 76))
                 Text("练习完成").font(.largeTitle.bold())
-                Text("已记入今天的慢呼吸习惯。")
+                Text(recorded ? "已记入今天的慢呼吸习惯。" : "记录未保存，请返回今日下拉刷新。")
             } else {
                 TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 1.0 / 30, paused: phase != .active)) { _ in
                     let cycle = session.cycle(at: ProcessInfo.processInfo.systemUptime)
@@ -89,6 +90,6 @@ struct BreathingView: View {
     }
 
     private func completeIfReady(at uptime: TimeInterval) {
-        if session.complete(at: uptime) { log.record { $0.finishBreathing() } }
+        if session.complete(at: uptime) { recorded = log.record { $0.finishBreathing() } }
     }
 }

@@ -15,9 +15,10 @@ final class DailyGoalsTests: XCTestCase {
             let rule = goal.configuration
             XCTAssertEqual(goal.validated(rule.range.lowerBound), rule.range.lowerBound)
             XCTAssertEqual(goal.validated(rule.range.upperBound), rule.range.upperBound)
-            for invalid in [Int.min, -1, 0, rule.range.lowerBound + 1, Int.max] {
+            for invalid in [Int.min, -1, 0, rule.range.upperBound + 1, Int.max] {
                 XCTAssertEqual(goal.validated(invalid), rule.defaultValue)
             }
+            XCTAssertEqual(goal.validated(rule.range.lowerBound + 1), rule.step == 1 ? rule.range.lowerBound + 1 : rule.defaultValue)
         }
         XCTAssertEqual(SleepGoal.choices.filter { GoalSetting.sleep.validated($0) == $0 }, SleepGoal.choices)
     }
@@ -34,10 +35,12 @@ final class DailyGoalsTests: XCTestCase {
                 XCTAssertEqual(change.canConfirm(in: goals), setting.requiresPreview)
                 XCTAssertEqual(change.preview[setting], value)
             }
-            for value in [Int.min, range.lowerBound - 1, range.lowerBound + 1, range.upperBound + 1, Int.max] {
+            for value in [Int.min, range.lowerBound - 1, range.upperBound + 1, Int.max] {
                 change.proposed = value
                 XCTAssertFalse(change.canConfirm(in: goals))
             }
+            change.proposed = range.lowerBound + 1
+            XCTAssertEqual(change.canConfirm(in: goals), setting == .cup)
         }
     }
 
@@ -71,7 +74,7 @@ final class DailyGoalsTests: XCTestCase {
         let preferences = GoalPreferences(defaults: defaults)
         var change = GoalChange(setting: .cup, goals: preferences.values)
         preferences.confirm(change)
-        change.proposed = 251
+        change.proposed = 2001
         preferences.confirm(change)
         XCTAssertNil(defaults.object(forKey: GoalSetting.cup.configuration.key))
         change.proposed = 300
@@ -102,17 +105,18 @@ final class DailyGoalsTests: XCTestCase {
         let preferences = GoalPreferences(defaults: defaults)
         var change = GoalChange(setting: .cup, goals: preferences.values)
         change.proposed = 300
-        XCTAssertEqual(change.waterImpact(counts: log.counts), "今天已记 0 杯：0 → 0 毫升")
+        XCTAssertEqual(change.waterImpact(counts: log.counts), "今天已记 0 杯，共 0 毫升。下一杯：250 → 300 毫升")
         for _ in 0..<3 { log.record(at: evening, timeZone: zone) { $0.drink() } }
-        XCTAssertEqual(change.waterImpact(counts: log.previewCounts(at: evening, timeZone: zone)), "今天已记 3 杯：750 → 900 毫升")
-        XCTAssertEqual(change.waterImpact(counts: log.previewCounts(at: midnight, timeZone: zone)), "今天已记 0 杯：0 → 0 毫升")
-        XCTAssertEqual(log.counts.cups, 3)
-        XCTAssertEqual(log.counts.water(using: preferences.values).value, 750)
+        XCTAssertEqual(change.waterImpact(counts: log.previewCounts(at: evening, timeZone: zone)), "今天已记 3 杯，共 750 毫升。下一杯：250 → 300 毫升")
+        XCTAssertEqual(change.waterImpact(counts: log.previewCounts(at: midnight, timeZone: zone)), "今天已记 0 杯，共 0 毫升。下一杯：250 → 300 毫升")
+        XCTAssertEqual(log.counts?.cups, 3)
+        XCTAssertEqual(log.counts?.water(using: preferences.values).value, 750)
         preferences.confirm(change)
-        XCTAssertEqual(log.counts.water(using: preferences.values).value, 900)
+        XCTAssertEqual(log.counts?.water(using: preferences.values).value, 750)
+        XCTAssertEqual(log.counts?.waterLabels(using: preferences.values).add, "+ 300 毫升")
         let oldLog = DailyLog(defaults: defaults, now: evening, timeZone: zone)
-        XCTAssertEqual(oldLog.counts.cups, 3)
-        XCTAssertEqual(DailyLog(defaults: defaults, now: midnight, timeZone: zone).counts.cups, 0)
+        XCTAssertEqual(oldLog.counts?.cups, 3)
+        XCTAssertEqual(DailyLog(defaults: defaults, now: midnight, timeZone: zone).counts?.cups, 0)
     }
 
     @MainActor
@@ -130,7 +134,7 @@ final class DailyGoalsTests: XCTestCase {
         change.proposed = 50
         let preview = log.previewCounts(at: now, timeZone: east)
         XCTAssertEqual(preview, CheckIns(cups: 3, breaths: 1))
-        XCTAssertEqual(change.waterImpact(counts: preview), "今天已记 3 杯：750 → 150 毫升")
+        XCTAssertEqual(change.waterImpact(counts: preview), "今天已记 3 杯，共 750 毫升。下一杯：250 → 50 毫升")
         XCTAssertTrue(log.isCurrent(at: now, timeZone: west))
         XCTAssertEqual(log.counts, CheckIns(cups: 1, breaths: 2))
         XCTAssertEqual(DailyLog(defaults: defaults, now: now, timeZone: east).counts, preview)
@@ -311,8 +315,8 @@ final class DailyGoalsTests: XCTestCase {
         XCTAssertEqual(cards().habits.completed, 1)
         XCTAssertEqual(cards().rings.exercise.goal, 30)
         XCTAssertEqual(cards().habits.steps.value, 8000)
-        XCTAssertEqual(counts.water(using: goals).value, 1500)
-        XCTAssertTrue(counts.water(using: goals).achieved)
+        XCTAssertEqual(counts.water(using: goals).value, 1000)
+        XCTAssertFalse(counts.water(using: goals).achieved)
         let debt = try XCTUnwrap(SleepDebt(newestFirst: [night.seconds, nil], goal: goals.sleep))
         XCTAssertEqual(debt.missingMinutes, 60)
     }

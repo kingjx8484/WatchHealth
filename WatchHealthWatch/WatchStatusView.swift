@@ -1,100 +1,165 @@
 #if os(watchOS)
+import Foundation
 import SwiftUI
 
+@MainActor
 struct WatchStatusView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    let snapshot: WatchSnapshot
-    let scoreText: String
-
-    private var stateColor: Color {
-        switch snapshot.state {
-        case .great: return .green
-        case .steady: return .mint
-        case .elevated: return .orange
-        case .high: return .pink
-        case nil: return .secondary
-        }
-    }
+    @State private var page = WatchPage.recovery
+    @ObservedObject var receiver: WatchSnapshotReceiver
+    let date: Date
 
     var body: some View {
-        VStack(spacing: 8) {
+        let display = WatchSnapshotDisplay(date: date, snapshot: receiver.snapshot)
+        let hasReadings = display.notice == nil
+        TabView(selection: $page) {
+            ForEach(WatchPage.pages(hasReadings: hasReadings), id: \.self) { item in
+                ScrollView {
+                    VStack(spacing: 8) {
+                        if item == .records {
+                            WatchRecordsView(receiver: receiver, date: date)
+                        } else if let notice = display.notice {
+                            Image(systemName: "iphone").font(.title2).foregroundStyle(.mint).accessibilityHidden(true)
+                            Text(notice == .expired ? "等待今日更新" : notice.rawValue)
+                                .font(.headline).accessibilityAddTraits(.isHeader)
+                            if notice == .expired, let last = receiver.snapshot, last.hasReadings {
+                                Text("上次更新 \(last.updatedAt, format: .dateTime.month().day().hour().minute())").font(.caption2)
+                            }
+                            if let hint = display.hint { note(hint) }
+                        } else if let snapshot = receiver.snapshot {
+                            if item == .recovery { glance(snapshot) }
+                            else if item == .sleep { sleep(snapshot) }
+                            else { today(snapshot) }
+                            Text("\(snapshot.timeTitle) \(snapshot.readAt ?? snapshot.updatedAt, format: .dateTime.hour().minute())")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if receiver.activationFailed {
+                            Text("同步失败").font(.footnote)
+                            Button("重试同步") { receiver.activate() }.font(.footnote)
+                        } else if item == .recovery, display.notice != nil {
+                            Button("重新检查同步") { receiver.activate() }.font(.footnote)
+                        }
+                    }
+                    .frame(maxWidth: .infinity).padding(.horizontal, 5)
+                    .multilineTextAlignment(.center).monospacedDigit()
+                }
+                .tag(item)
+            }
+        }
+        .tabViewStyle(.verticalPage)
+        .onChange(of: hasReadings) { _, visible in page = page.selection(hasReadings: visible) }
+        .privacySensitive()
+    }
+
+    private func glance(_ snapshot: WatchSnapshot) -> some View {
+        let color = snapshot.level?.zone.color ?? .secondary
+        let primary = score("恢复分", value: snapshot.recoveryScore, color: color)
+        let details = VStack(spacing: 6) {
+            metric("睡眠", value: snapshot.sleepGlance, color: .cyan)
+            metric(snapshot.thirdTitle, value: snapshot.thirdGlance, color: .mint)
+        }
+        return VStack(spacing: 6) {
             if typeSize >= .xLarge {
-                stackedSummary
+                primary
+                details
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        recoveryRing
-                        stateLabel
-                    }.fixedSize()
-                    stackedSummary
+                    HStack(spacing: 10) { primary; details }.fixedSize()
+                    VStack(spacing: 6) { primary; details }
                 }
             }
-            metric("睡眠", symbol: "bed.double.fill", color: .cyan, value: snapshot.sleepText)
-            metric("步数", symbol: "figure.walk", color: .mint, value: snapshot.stepsText)
-            Text("更新于 \(snapshot.updatedAt, format: .dateTime.hour().minute())")
-                .font(.caption2).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if snapshot.level != nil {
+                Text(snapshot.recoveryText).font(.caption.bold()).foregroundStyle(color)
+            } else if let reading = snapshot.partialReading {
+                Text(reading).font(.footnote.bold()).foregroundStyle(.mint)
+            }
         }
-        .monospacedDigit()
     }
 
-    private var stateLabel: some View {
-        VStack(spacing: 4) {
-            Text("今日状态").font(.caption2).foregroundStyle(.secondary)
-            Text(snapshot.stateText).font(.headline).foregroundStyle(stateColor)
-        }.accessibilityElement(children: .combine)
+    @ViewBuilder
+    private func sleep(_ snapshot: WatchSnapshot) -> some View {
+        if snapshot.sleepOngoing == true {
+            Label("睡眠记录中", systemImage: "moon.fill").font(.headline).foregroundStyle(.cyan)
+            metric("暂计时长", value: snapshot.sleepText, color: .cyan)
+            note("结束记录后，再查看睡眠与恢复评分。")
+        } else {
+            score("睡眠分", value: snapshot.sleepScore, color: .cyan)
+            metric("夜间睡眠", value: snapshot.sleepText, color: .cyan)
+            note(snapshot.sleepScore == nil ? "暂无睡眠参考分，请在手机查看分期。" : "按手机上的睡眠目标估算。")
+        }
     }
 
-    private var stackedSummary: some View {
-        VStack(spacing: 8) {
-            Text(scoreText).font(.headline).foregroundStyle(.mint)
-            stateLabel
-        }.fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder
+    private func today(_ snapshot: WatchSnapshot) -> some View {
+        metric("今日状态", value: snapshot.stateText, color: .mint)
+        if let stress = snapshot.stressScore {
+            Text("压力参考 \(stress) 分").font(.headline)
+            note("与此前 28 天的个人基线相比，今日心率变异性越低，压力参考分越高。非实时测量。")
+        } else {
+            note("暂无压力参考分")
+        }
+        if let dailyHRVText = snapshot.dailyHRVText { Text(dailyHRVText).font(.footnote) }
+        Divider()
+        Label(snapshot.steps == nil ? "暂无步数记录" : snapshot.stepsText, systemImage: "figure.walk").font(.headline)
+            .accessibilityLabel(Text("步数，\(snapshot.stepsText)"))
+        if let activity = snapshot.activity {
+            if activity.hasProgress {
+                ZStack {
+                    if let move = activity.move { ring(move, color: .pink) }
+                    if let exercise = activity.exercise { ring(exercise, color: .green).padding(9) }
+                    if let stand = activity.stand { ring(stand, color: .cyan).padding(18) }
+                }
+                .frame(width: 70, height: 70).padding(3).accessibilityHidden(true)
+            }
+            if let value = activity.moveText { Text(value).font(.footnote.bold()) }
+            if activity.hasProgress { note(activity.ringText) }
+            if activity.hasReference { note("部分圆环采用参考目标。") }
+        }
     }
 
-    private var recoveryRing: some View {
+    private func metric(_ title: String, value: String, color: Color) -> some View {
+        VStack(spacing: 1) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(value).font(.footnote.bold()).foregroundStyle(color)
+        }
+        .fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func score(_ title: String, value: Int?, color: Color) -> some View {
+        if let value {
+            if typeSize >= .xLarge {
+                Text("\(title) \(value)").font(.headline).foregroundStyle(color)
+            } else {
+                ZStack {
+                    ring(Double(value) / 100, color: color)
+                    VStack(spacing: 0) {
+                        Text(title).font(.caption2)
+                        Text("\(value)").font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(color)
+                    }
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .frame(width: 68, height: 68).padding(3)
+                .accessibilityElement(children: .ignore).accessibilityLabel(Text("\(title)，\(value) 分"))
+            }
+        } else {
+            Text("暂无\(title)").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func ring(_ fraction: Double, color: Color) -> some View {
         ZStack {
-            Circle().stroke(.mint.opacity(0.2), lineWidth: 5)
-            if let score = snapshot.recoveryScore {
-                Circle().trim(from: 0, to: CGFloat(score) / 100)
-                    .stroke(.mint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+            Circle().stroke(color.opacity(0.18), lineWidth: 5)
+            if fraction > 0 {
+                Circle().trim(from: 0, to: CGFloat(fraction))
+                    .stroke(color, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
-            VStack(spacing: 0) {
-                Text("恢复分").font(.caption2)
-                Text(snapshot.recoveryScore.map { String($0) } ?? "暂无")
-                    .font(.system(.title2, design: .rounded, weight: .bold))
-            }
         }
-        .frame(width: 66, height: 66).padding(3).lineLimit(1).minimumScaleFactor(0.65)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(scoreText))
-    }
-
-    private func metric(_ title: String, symbol: String, color: Color, value: String) -> some View {
-        let stacked = VStack(spacing: 3) {
-            Text(title).foregroundStyle(.secondary)
-            Text(value).fontWeight(.semibold)
-        }.fixedSize(horizontal: false, vertical: true)
-        return Group {
-            if typeSize >= .xLarge {
-                stacked
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) {
-                        Image(systemName: symbol).foregroundStyle(color).frame(width: 20)
-                        Text(title).foregroundStyle(.secondary)
-                        Spacer(minLength: 2)
-                        Text(value).fontWeight(.semibold)
-                    }.fixedSize(horizontal: true, vertical: false)
-                    stacked
-                }
-            }
-        }
-        .font(.footnote)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(Text(value))
     }
 }
 #endif

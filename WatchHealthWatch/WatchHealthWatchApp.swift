@@ -6,40 +6,21 @@ import SwiftUI
 @MainActor
 struct WatchHealthWatchApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.timeZone) private var timeZone
     @StateObject private var receiver = WatchSnapshotReceiver()
 
     var body: some Scene {
         WindowGroup {
-            TimelineView(.everyMinute) { context in
-                let snapshot = receiver.snapshot
-                let display = WatchSnapshotDisplay(date: context.date, snapshot: snapshot)
-                ScrollView {
-                    VStack(spacing: 8) {
-                        if receiver.activationFailed {
-                            Text("同步失败").font(.footnote)
-                            Button("重试同步") { receiver.activate() }.font(.footnote)
-                        }
-                        if let notice = display.notice {
-                            VStack(spacing: 8) {
-                                Image(systemName: "iphone").font(.title).foregroundStyle(.mint)
-                                    .accessibilityHidden(true)
-                                Text(notice.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
-                                Text(notice.hint).font(.footnote).foregroundStyle(.secondary)
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                        } else if let snapshot {
-                            WatchStatusView(snapshot: snapshot, scoreText: display.scoreText)
-                                .privacySensitive()
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 4)
-                }
+            let dates = WatchSnapshotDisplay.statusDates(snapshot: receiver.snapshot, water: receiver.water, at: Date())
+            TimelineView(.explicit(dates)) { context in
+                WatchStatusView(receiver: receiver, date: context.date)
             }
             .environment(\.locale, Locale(identifier: "zh_CN"))
             .onChange(of: scenePhase, initial: true) {
                 if scenePhase == .active { receiver.activate() }
+            }
+            .onChange(of: timeZone) { oldZone, newZone in
+                receiver.timeZoneChanged(from: oldZone, to: newZone)
             }
         }
         .backgroundTask(.watchConnectivity) { [receiver] in

@@ -126,12 +126,12 @@ struct DailyHabits: Sendable {
     let breathing: GoalProgress
 
     init(sleepSeconds: Double?, steps: Double?, daylight: Double?, exercise: Double?,
-         breaths: Int, goals: HabitGoals = HabitGoals()) {
+         breaths: Int?, goals: HabitGoals = HabitGoals()) {
         sleep = GoalProgress(sleepSeconds.map { $0 / 3600 }, goal: goals.sleepHours)
         self.steps = GoalProgress(steps, goal: goals.steps)
         self.daylight = GoalProgress(daylight, goal: goals.daylightMinutes)
         self.exercise = GoalProgress(exercise, goal: goals.exerciseMinutes)
-        breathing = GoalProgress(Double(breaths), goal: goals.breathingMinutes)
+        breathing = GoalProgress(breaths.map { Double($0) }, goal: goals.breathingMinutes)
     }
 
     var completed: Int { [sleep, steps, daylight, exercise, breathing].filter(\.achieved).count }
@@ -193,12 +193,30 @@ struct ActivityRings: Sendable {
     var moveUnit: String { usesMoveTime ? "分钟" : "千卡" }
 }
 
+struct DailyStress: Sendable {
+    let variability: Double?
+    let score: Int?
+
+    init(points: [MetricTrend.Point], at now: Date, calendar: Calendar) {
+        var daily: [Date: Double] = [:]
+        for point in points where point.day.timeIntervalSinceReferenceDate.isFinite && point.day <= now {
+            guard let value = AnalysisMetric.variability.validReading(point.value) else { continue }
+            daily[calendar.startOfDay(for: point.day)] = value
+        }
+        let dates = TrendPeriod.month.dates(endingAt: now, calendar: calendar)
+        variability = dates.last.flatMap { daily[$0] }
+        score = AnalysisMetric.stressScore(variability: variability, previousDays: dates.dropLast().map { daily[$0] })
+    }
+}
+
 struct Dashboard: Sendable {
     var recovery = RecoveryReport()
     var history: [String: MetricHistory] = [:]
     var activity = ActivityReadings()
     var failedHistory: Set<String> = []
     var failedRecovery: Set<String> = []
+    var readAt: Date?
+    var stress: DailyStress?
 
     func state(restingRate: Double?) -> DailyState? {
         guard !recovery.night.isOngoing else { return nil }

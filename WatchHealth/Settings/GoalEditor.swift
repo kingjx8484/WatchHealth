@@ -6,16 +6,19 @@ struct GoalEditor: View {
     @Environment(HomeModel.self) private var home
     @Environment(\.dismiss) private var dismiss
     @State private var change: GoalChange
+    @State private var capacityInput: String
     private let selectedNight: GoalChange.SelectedNight?
 
     init(setting: GoalSetting, goals: DailyGoals, selectedNight: GoalChange.SelectedNight? = nil) {
         _change = State(initialValue: GoalChange(setting: setting, goals: goals))
+        _capacityInput = State(initialValue: String(goals[.cup]))
         self.selectedNight = selectedNight
     }
 
     private var impact: [String] {
         let now = Date()
         if change.setting == .cup {
+            guard WaterServing.parse(capacityInput) != nil else { return ["请输入 10 至 2000 之间的整数（毫升）。"] }
             return [change.waterImpact(counts: home.log.previewCounts(at: now))]
         }
         return change.healthImpact(readings: home.readings, access: home.access,
@@ -36,6 +39,20 @@ struct GoalEditor: View {
                             }
                         }
                         .pickerStyle(.menu)
+                    } else if setting == .cup {
+                        WaterPresets(selection: change.proposed) { amount in
+                            capacityInput = String(amount)
+                            change.proposed = amount
+                        }
+                        LabeledContent("自定义毫升") {
+                            TextField("10 至 2000", text: Binding(get: { capacityInput }, set: { input in
+                                capacityInput = input
+                                change.proposed = WaterServing.parse(input) ?? 0
+                            }))
+                            .multilineTextAlignment(.trailing).keyboardType(.numberPad)
+                        }
+                        Text("可选 10 至 2000 毫升，仅用于下一笔及之后的记录。")
+                            .font(.footnote).foregroundStyle(HealthStyle.muted)
                     } else {
                         Stepper(value: $change.proposed, in: setting.configuration.range, step: setting.configuration.step) {
                             Text("调整为 \(setting.formatted(change.proposed))")
@@ -50,7 +67,7 @@ struct GoalEditor: View {
                 } header: {
                     Text("影响预览")
                 } footer: {
-                    Text("确认后只改变本机目标和计算结果，不修改历史健康记录或打卡记录。")
+                    Text("确认后按新设置计算，不修改历史健康记录或打卡记录。")
                 }
             }
             .navigationTitle("调整\(setting.rawValue)")
@@ -59,7 +76,7 @@ struct GoalEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确认保存") {
-                        home.goals.confirm(change)
+                        home.confirmGoal(change)
                         dismiss()
                     }
                     .disabled(!change.canConfirm(in: home.goals.values))

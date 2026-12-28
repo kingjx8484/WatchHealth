@@ -22,7 +22,7 @@ struct HomeView: View {
                 case .accessGuide: HealthAccessPanel()
                 case .retry(let message):
                     Label(message, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(HealthStyle.muted)
-                case .quickRecords: QuickRecordCard(log: model.log, goals: model.goals.values)
+                case .quickRecords: QuickRecordCard()
                 case .state: DailyStateCard(state: cards.state, message: cards.stateMessage)
                 case .baseline:
                     BaselineCard(days: cards.report.baselineDays, message: cards.baselineMessage) { baselineDismissed = true }

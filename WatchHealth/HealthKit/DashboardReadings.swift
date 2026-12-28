@@ -54,13 +54,18 @@ extension HealthKitManager {
         async let activity = activityReadings(at: now)
         var history: [String: MetricHistory] = [:]
         var failedHistory: Set<String> = []
-        let baselines: [HKQuantityTypeIdentifier] = [.restingHeartRate, .appleSleepingWristTemperature, .oxygenSaturation]
+        var stress: DailyStress?
+        let baselines: [HKQuantityTypeIdentifier] = [.restingHeartRate, .appleSleepingWristTemperature, .oxygenSaturation,
+                                                      .heartRateVariabilitySDNN]
         for metric in HealthMetric.bodyMetrics where metric.id != HKQuantityTypeIdentifier.vo2Max.rawValue {
             guard !Task.isCancelled else { break }
             let needsBaseline = baselines.contains { $0.rawValue == metric.id }
             let result = await trend(for: metric, period: needsBaseline ? .month : .week, at: now)
             if result.didFail { failedHistory.insert(metric.id) }
             if case .value(let series) = result {
+                if metric.id == HKQuantityTypeIdentifier.heartRateVariabilitySDNN.rawValue {
+                    stress = DailyStress(points: series.points, at: now, calendar: .current)
+                }
                 history[metric.id] = MetricHistory(
                     points: series.points, at: now, calendar: .current,
                     positiveOnly: metric.id == HKQuantityTypeIdentifier.restingHeartRate.rawValue
@@ -69,7 +74,7 @@ extension HealthKitManager {
         }
         let (report, failed) = await recovery
         return await Dashboard(recovery: report, history: history, activity: activity,
-                               failedHistory: failedHistory, failedRecovery: failed)
+                               failedHistory: failedHistory, failedRecovery: failed, readAt: now, stress: stress)
     }
 
     private func recoveryReport(at now: Date) async -> (RecoveryReport, Set<String>) {

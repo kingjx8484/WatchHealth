@@ -58,19 +58,82 @@ struct TodayReadings {
               case .value(.quantity(let value, _)) = snapshot.today else { return nil }
         return DashboardMath.nonnegative(value)
     }
+
+    func activityRings(pending: Set<String>) -> ActivityRings {
+        let source = dashboard?.activity ?? ActivityReadings()
+        let summaryUnavailable = source.summaryFailed || pending.contains(HKObjectType.activitySummaryType().identifier)
+        var activity = summaryUnavailable ? ActivityReadings() : source
+        if source.standFromSamples {
+            let blocked = source.standFailed || pending.contains(HKCategoryTypeIdentifier.appleStandHour.rawValue)
+            activity.hours = blocked ? nil : source.hours
+        }
+        let energy = pending.contains(HKQuantityTypeIdentifier.activeEnergyBurned.rawValue) ? nil : today(.activeEnergyBurned)
+        let exercise = pending.contains(HKQuantityTypeIdentifier.appleExerciseTime.rawValue) ? nil : today(.appleExerciseTime)
+        return activity.rings(energy: energy, exercise: exercise)
+    }
+}
+
+extension WatchActivity {
+    init?(rings: ActivityRings) {
+        let hasReference = [rings.move, rings.exercise, rings.stand].contains { $0.value != nil && $0.isReference }
+        self.init(move: rings.move.fraction, exercise: rings.exercise.fraction, stand: rings.stand.fraction,
+                  moveValue: rings.move.value.flatMap { Int(exactly: $0.rounded()) },
+                  usesMoveTime: rings.usesMoveTime, hasReference: hasReference)
+        guard isValid else { return nil }
+    }
 }
 
 extension WatchSnapshot {
-    init?(readings: TodayReadings, access: HealthAccess, at now: Date, calendar: Calendar = .current) {
-        let visible = readings.visible(for: DashboardDay(at: now, calendar: calendar), access: access)
+    static func clear(for access: HealthAccess, at now: Date) -> WatchSnapshot {
+        switch access {
+        case .needsRequest: return .clear(at: now, reason: "pending")
+        case .unavailable: return .clear(at: now, reason: "unavailable")
+        case .failed: return .clear(at: now, reason: "failed")
+        case .checking, .requested: return .clear(at: now)
+        }
+    }
+
+    init?(readings: TodayReadings, access: HealthAccess, at now: Date, calendar: Calendar = .current,
+          goals: DailyGoals = DailyGoals(), pending: Set<String> = []) {
+        let day = DashboardDay(at: now, calendar: calendar)
+        let visible = readings.visible(for: day, access: access)
         guard let dashboard = visible.dashboard,
               visible.snapshots[HKQuantityTypeIdentifier.restingHeartRate.rawValue] != nil,
               visible.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] != nil else { return nil }
-        self.init(recoveryScore: dashboard.recovery.score,
-                  state: dashboard.state(restingRate: visible.today(.restingHeartRate)),
-                  sleepMinutes: dashboard.recovery.night.seconds.flatMap { MetricFormatter.wholeMinutes($0) },
-                  steps: visible.today(.stepCount).flatMap { Int(exactly: $0.rounded()) },
-                  updatedAt: now)
+        let cards = TodayCards(readings: visible, day: day, access: access, refreshing: false,
+                               counts: nil, goals: goals, pendingReadIDs: pending)
+        let report = cards.dashboardMessage == nil ? dashboard.recovery : RecoveryReport()
+        let ongoing = report.night.isOngoing
+        let hrvID = HKQuantityTypeIdentifier.heartRateVariabilitySDNN.rawValue
+        let restingID = HKQuantityTypeIdentifier.restingHeartRate.rawValue
+        let stepID = HKQuantityTypeIdentifier.stepCount.rawValue
+        let stress = pending.contains(hrvID) || dashboard.failedHistory.contains(hrvID) ? nil : dashboard.stress
+        let stateAvailable = cards.dashboardMessage == nil && !pending.contains(hrvID) && !pending.contains(restingID)
+            && !dashboard.failedRecovery.contains(hrvID) && !dashboard.failedHistory.contains(restingID)
+        let steps = pending.contains(stepID) ? nil : visible.today(.stepCount)
+        self.init(recoveryScore: report.score, state: stateAvailable ? cards.state : nil,
+                  sleepMinutes: report.night.seconds.flatMap { MetricFormatter.wholeMinutes($0) },
+                  steps: steps.flatMap { Int(exactly: $0.rounded()) },
+                  updatedAt: now, schemaVersion: 2, readAt: dashboard.readAt)
+        if !ongoing, report.night.seconds != nil {
+            sleepScore = SleepData(summaries: report.recentSleep).score(goal: goals.sleep, calendar: calendar)?.total
+        }
+        sleepOngoing = ongoing ? true : nil
+        recoveryBuilding = report.score != nil && cards.showsBuilding ? true : nil
+        stressScore = stress?.score
+        dailyHRV = stress?.variability
+        activity = WatchActivity(rings: cards.rings)
+        if !hasReadings {
+            let dailyIDs = [stepID, restingID, HKQuantityTypeIdentifier.activeEnergyBurned.rawValue,
+                            HKQuantityTypeIdentifier.appleExerciseTime.rawValue]
+            let otherIDs = [HealthMetric.sleep.id, hrvID, HKQuantityTypeIdentifier.heartRate.rawValue,
+                            HKObjectType.activitySummaryType().identifier, HKCategoryTypeIdentifier.appleStandHour.rawValue]
+            let waiting = !pending.isDisjoint(with: dailyIDs + otherIDs)
+            let failed = dashboard.activity.failed || !dashboard.failedRecovery.isEmpty
+                || !dashboard.failedHistory.isDisjoint(with: [hrvID, restingID])
+                || dailyIDs.contains { visible.snapshots[$0]?.today.didFail == true }
+            self = .clear(at: now, reason: waiting ? "pending" : (failed ? "failed" : nil))
+        }
     }
 }
 
@@ -126,7 +189,7 @@ struct TodayCards {
     let habits: DailyHabits
     let pendingReadIDs: Set<String>
 
-    init(readings: TodayReadings, day: DashboardDay, access: HealthAccess, refreshing: Bool, counts: CheckIns,
+    init(readings: TodayReadings, day: DashboardDay, access: HealthAccess, refreshing: Bool, counts: CheckIns?,
          goals: DailyGoals = DailyGoals(), pendingReadIDs: Set<String> = []) {
         self.access = access
         self.pendingReadIDs = access == .requested ? pendingReadIDs : []
@@ -136,12 +199,11 @@ struct TodayCards {
         let dashboard = visible.dashboard ?? Dashboard()
         report = dashboard.recovery
         state = dashboard.state(restingRate: visible.today(.restingHeartRate))
-        let exercise = visible.today(.appleExerciseTime)
-        let activity = dashboard.activity.rings(energy: visible.today(.activeEnergyBurned), exercise: exercise)
+        let activity = visible.activityRings(pending: self.pendingReadIDs)
         rings = activity
         habits = DailyHabits(sleepSeconds: report.night.seconds, steps: visible.today(.stepCount),
                              daylight: visible.today(.timeInDaylight), exercise: activity.exercise.value,
-                             breaths: counts.breaths, goals: goals.habits)
+                             breaths: counts?.breaths, goals: goals.habits)
     }
 
     private var accessMessage: String? {

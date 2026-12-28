@@ -24,6 +24,7 @@ final class WatchHealthDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        home.prepareWatch()
         Task.detached(priority: .utility) { _ = ExportFile.directory }
         Task { await home.retryPendingSyncs() }
         return true

@@ -179,21 +179,7 @@ struct RecoveryReport: Sendable {
     }
 }
 
-enum RecoveryLevel: String, Sendable {
-    case golden = "黄金恢复"
-    case good = "恢复良好"
-    case fair = "恢复一般"
-    case low = "恢复不足"
-
-    init(score: Int) {
-        switch score {
-        case 85...: self = .golden
-        case 70...: self = .good
-        case 55...: self = .fair
-        default: self = .low
-        }
-    }
-
+extension RecoveryLevel {
     var message: String {
         switch self {
         case .golden: return "昨夜恢复充分，今天可以按自己的节奏多动一动。"

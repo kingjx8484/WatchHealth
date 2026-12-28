@@ -91,35 +91,75 @@ struct ActivityCard: View {
     }
 }
 
-@MainActor
-struct QuickRecordCard: View {
-    @State private var showsBreathing = false
-    let log: DailyLog
-    let goals: DailyGoals
+struct WaterPresets: View {
+    @ScaledMetric(relativeTo: .subheadline) private var cellWidth: CGFloat = 46
+    let selection: Int
+    let select: (Int) -> Void
 
     var body: some View {
-        let counts = log.counts
-        let water = counts.waterLabels(using: goals)
-        HealthCard(inset: 16) {
-            VStack(alignment: .leading, spacing: 12) {
-                row(counts.waterCaption, detail: water.amount, symbol: "drop.fill") {
-                    HStack(spacing: 8) {
-                        Button { log.record { $0.undoDrink() } } label: {
-                            Text("撤销一杯").font(.caption.bold())
-                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                        }
-                        .disabled(!counts.canUndoDrink)
-                        action(water.add, color: HealthStyle.blue) { log.record { $0.drink() } }
-                    }
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: max(44, cellWidth)), spacing: 6)], spacing: 6) {
+            ForEach(WaterServing.presets, id: \.self) { amount in
+                Button { select(amount) } label: {
+                    Text("\(amount)").font(.subheadline.bold()).monospacedDigit()
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(amount == selection ? HealthStyle.surface : HealthStyle.blue)
+                        .background(amount == selection ? HealthStyle.blue : HealthStyle.blue.opacity(0.1),
+                                    in: RoundedRectangle(cornerRadius: 12))
                 }
-                Divider()
-                row(counts.breathingCaption, detail: BreathingCycle.instruction, symbol: "wind") {
-                    action(BreathingCycle.startTitle, color: HealthStyle.teal) { showsBreathing = true }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(amount) 毫升")
+                .accessibilityAddTraits(amount == selection ? .isSelected : [])
+            }
+        }
+    }
+}
+
+@MainActor
+struct QuickRecordCard: View {
+    @Environment(HomeModel.self) private var home
+    @State private var showsBreathing = false
+    @State private var showsCapacity = false
+
+    var body: some View {
+        HealthCard(inset: 16) {
+            if let counts = home.log.counts {
+                controls(counts)
+            } else {
+                Label("快捷记录暂不可用，请下拉刷新后重试。", systemImage: "exclamationmark.circle")
+                    .font(.subheadline).foregroundStyle(HealthStyle.muted)
+            }
+        }
+        .sheet(isPresented: $showsCapacity) { GoalEditor(setting: .cup, goals: home.goals.values) }
+        .fullScreenCover(isPresented: $showsBreathing) { BreathingView(log: home.log) }
+    }
+
+    private func controls(_ counts: CheckIns) -> some View {
+        let capacity = home.goals[.cup]
+        let water = counts.waterLabels(using: home.goals.values)
+        return VStack(alignment: .leading, spacing: 12) {
+            row(counts.waterCaption, detail: water.amount, symbol: "drop.fill") {
+                HStack(spacing: 8) {
+                    Button { home.changeDrink(nil) } label: {
+                        Text("撤销上笔").font(.caption.bold())
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .disabled(!counts.canUndoDrink)
+                    action(water.add, color: HealthStyle.blue) { home.changeDrink(capacity) }
                 }
             }
-            .buttonStyle(.plain)
+            HStack {
+                Text("下一杯（毫升）").foregroundStyle(HealthStyle.muted)
+                Spacer()
+                Button("自定义") { showsCapacity = true }
+                    .foregroundStyle(HealthStyle.blue).frame(minHeight: 44)
+            }.font(.subheadline.bold())
+            WaterPresets(selection: capacity) { home.goals[.cup] = $0 }
+            Divider()
+            row(counts.breathingCaption, detail: BreathingCycle.instruction, symbol: "wind") {
+                action(BreathingCycle.startTitle, color: HealthStyle.teal) { showsBreathing = true }
+            }
         }
-        .fullScreenCover(isPresented: $showsBreathing) { BreathingView(log: log) }
+        .buttonStyle(.plain)
     }
 
     private func row<Actions: View>(_ title: String, detail: String, symbol: String,

@@ -31,7 +31,7 @@ enum GoalSetting: String, CaseIterable, Identifiable, Sendable {
         case .daylight: return ("WatchHealth.daylightGoalMinutes", 30, 5...360, 5)
         case .exercise: return ("WatchHealth.exerciseGoalMinutes", 30, 5...240, 5)
         case .water: return ("WatchHealth.waterGoalML", 2000, 100...6000, 100)
-        case .cup: return ("WatchHealth.cupSizeML", 250, 50...1000, 25)
+        case .cup: return ("WatchHealth.cupSizeML", WaterServing.standard, WaterServing.range, 1)
         }
     }
 

@@ -1,4 +1,340 @@
 import Foundation
+import SwiftUI
+
+struct BreathingCycle {
+    static let duration: TimeInterval = 60
+    let inhaling: Bool
+    let expansion: Double
+    let remaining: Int
+
+    init(elapsed: TimeInterval) {
+        let time = elapsed.isFinite ? max(0, min(Self.duration, elapsed)) : 0
+        let phase = time.truncatingRemainder(dividingBy: 10)
+        inhaling = phase < 5
+        expansion = (1 - cos(phase * .pi / 5)) / 2
+        remaining = Int(ceil(Self.duration - time))
+    }
+}
+
+struct BreathingSession {
+    private var startedAt: TimeInterval?
+    private var accumulated: TimeInterval = 0
+    private(set) var finished = false
+
+    func cycle(at uptime: TimeInterval) -> BreathingCycle {
+        let current = startedAt.map { max(0, uptime - $0) } ?? 0
+        return BreathingCycle(elapsed: accumulated + current)
+    }
+
+    mutating func setActive(_ active: Bool, at uptime: TimeInterval) {
+        guard !finished, uptime.isFinite else { return }
+        if active, startedAt == nil {
+            startedAt = uptime
+        } else if !active, let start = startedAt {
+            accumulated += max(0, uptime - start)
+            startedAt = nil
+        }
+    }
+
+    mutating func complete(at uptime: TimeInterval) -> Bool {
+        guard !finished, uptime.isFinite, cycle(at: uptime).remaining == 0 else { return false }
+        accumulated = BreathingCycle.duration
+        startedAt = nil
+        finished = true
+        return true
+    }
+
+    mutating func completedCheckIn(at uptime: TimeInterval, now: Date, timeZone: TimeZone) -> WatchCheckIn? {
+        guard complete(at: uptime) else { return nil }
+        return WatchCheckIn(kind: .breathing, occurredAt: now, timeZoneID: timeZone.identifier,
+                            activeSeconds: Int(BreathingCycle.duration))
+    }
+}
+
+enum RecoveryLevel: String, Sendable {
+    case golden = "黄金恢复"
+    case good = "恢复良好"
+    case fair = "恢复一般"
+    case low = "恢复不足"
+
+    init(score: Int) {
+        switch score {
+        case 85...: self = .golden
+        case 70...: self = .good
+        case 55...: self = .fair
+        default: self = .low
+        }
+    }
+
+    enum Zone: String, Sendable {
+        case green = "绿区", yellow = "黄区", red = "红区"
+
+        var color: Color {
+            switch self {
+            case .green: return .green
+            case .yellow: return .yellow
+            case .red: return .red
+            }
+        }
+    }
+
+    var zone: Zone {
+        switch self {
+        case .golden, .good: return .green
+        case .fair: return .yellow
+        case .low: return .red
+        }
+    }
+
+    var zoneLabel: String { "\(zone.rawValue) · \(rawValue)" }
+}
+
+enum WatchPage: CaseIterable, Hashable {
+    case recovery, sleep, today, records
+
+    static func pages(hasReadings: Bool) -> [WatchPage] {
+        hasReadings ? allCases : [.recovery, .records]
+    }
+
+    func selection(hasReadings: Bool) -> WatchPage {
+        Self.pages(hasReadings: hasReadings).contains(self) ? self : .recovery
+    }
+}
+
+enum WaterServing {
+    static let presets = [100, 200, 250, 350, 500]
+    static let range = 10...2000
+    static let standard = 250
+    static let watchKey = "WatchHealth.watchCupML"
+
+    static func parse(_ input: String) -> Int? {
+        let digits = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard digits.utf8.allSatisfy({ (48...57).contains($0) }), let value = Int(digits),
+              range.contains(value) else { return nil }
+        return value
+    }
+
+    static func watchSelection(_ stored: Int) -> Int {
+        presets.contains(stored) ? stored : standard
+    }
+}
+
+struct WatchWaterBalance: Codable, Equatable, Sendable {
+    static let key = "WatchHealth.waterBalance.v1"
+    let amount: Int
+    let goal: Int
+    let updatedAt: Date
+
+    var fraction: Double { goal > 0 ? min(1, max(0, Double(amount) / Double(goal))) : 0 }
+
+    func isValid(at now: Date) -> Bool {
+        amount >= 0 && (100...6000).contains(goal) && goal.isMultiple(of: 100)
+            && updatedAt.timeIntervalSince(now).isFinite && updatedAt.timeIntervalSince(now) <= 300
+    }
+
+    func isCurrent(at now: Date, calendar: Calendar = .current) -> Bool {
+        isValid(at: now) && calendar.isDate(now, inSameDayAs: updatedAt)
+    }
+
+    static func decode(_ data: Data?, newerThan previous: WatchWaterBalance?, at now: Date,
+                       calendar: Calendar = .current) -> WatchWaterBalance? {
+        guard let data, let balance = try? JSONDecoder().decode(Self.self, from: data),
+              balance.isValid(at: now), balance.updatedAt >= calendar.startOfDay(for: now) else { return nil }
+        if let previous, previous.isValid(at: now), balance.updatedAt <= previous.updatedAt { return nil }
+        return balance
+    }
+
+    func matches(_ other: WatchWaterBalance, calendar: Calendar = .current) -> Bool {
+        amount == other.amount && goal == other.goal && calendar.isDate(updatedAt, inSameDayAs: other.updatedAt)
+    }
+}
+
+struct WatchCheckIn: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable { case water, breathing }
+
+    static let key = "WatchHealth.checkIn.v1"
+    static let attemptKey = "WatchHealth.checkIn.attempt"
+    static let lifetime: TimeInterval = 7 * 86400
+    var version = 1
+    var eventID = UUID()
+    let kind: Kind
+    let occurredAt: Date
+    let timeZoneID: String
+    var milliliters: Int?
+    var activeSeconds: Int?
+
+    var title: String {
+        switch kind {
+        case .water: return milliliters.map { "喝水 \($0) 毫升" } ?? "喝水"
+        case .breathing: return "慢呼吸 1 分钟"
+        }
+    }
+
+    static func decode(_ data: Data?) -> WatchCheckIn? {
+        guard let data else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func validatedZone(at now: Date) -> TimeZone? {
+        guard version == 1, (-300...Self.lifetime).contains(now.timeIntervalSince(occurredAt)),
+              let zone = TimeZone(identifier: timeZoneID) else { return nil }
+        switch kind {
+        case .water:
+            guard let milliliters, WaterServing.presets.contains(milliliters), activeSeconds == nil else { return nil }
+        case .breathing:
+            guard milliliters == nil, activeSeconds == Int(BreathingCycle.duration) else { return nil }
+        }
+        return zone
+    }
+}
+
+struct WatchReceipt: Codable, Equatable, Sendable {
+    static let key = "WatchHealth.receipt.v1"
+    var version = 1
+    let eventID: UUID
+    let accepted: Bool
+
+    static func decode(_ data: Data?) -> WatchReceipt? {
+        guard let data, let receipt = try? JSONDecoder().decode(Self.self, from: data),
+              receipt.version == 1 else { return nil }
+        return receipt
+    }
+}
+
+struct WatchOutbox: Codable, Equatable, Sendable {
+    private static let retryInterval: TimeInterval = 60
+
+    enum Delivery: String, Codable, Sendable {
+        case live, deferred, queued, sent, failed
+    }
+
+    struct Item: Codable, Equatable, Sendable {
+        let event: WatchCheckIn
+        var attempts = 0
+        var lastAttempt: Date?
+        var delivery: Delivery?
+
+        var message: String {
+            switch delivery {
+            case .live, .sent: return "\(event.title)已发送，待手机确认。"
+            case .failed: return "\(event.title)发送失败，已保留，请重试。"
+            case .deferred, .queued, nil: return "\(event.title)已排队，等待同步。"
+            }
+        }
+    }
+
+    private(set) var pending: [Item] = []
+
+    static func restore(from stored: Any?) -> WatchOutbox? {
+        guard let stored else { return WatchOutbox() }
+        guard let data = stored as? Data, let queue = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        var identifiers: Set<UUID> = []
+        for item in queue.pending {
+            guard identifiers.insert(item.event.eventID).inserted, (0...3).contains(item.attempts),
+                  item.event.validatedZone(at: item.lastAttempt ?? item.event.occurredAt) != nil else { return nil }
+            if item.attempts == 0 {
+                guard item.lastAttempt == nil, item.delivery == nil else { return nil }
+            } else {
+                guard item.lastAttempt != nil, item.delivery != .live || item.attempts == 1 else { return nil }
+            }
+        }
+        return queue
+    }
+
+    mutating func enqueue(_ event: WatchCheckIn, at now: Date) -> Bool {
+        guard event.validatedZone(at: now) != nil, !pending.contains(where: { $0.event.eventID == event.eventID }) else { return false }
+        pending.append(Item(event: event))
+        return true
+    }
+
+    mutating func receive(_ receipt: WatchReceipt) -> WatchCheckIn? {
+        guard receipt.version == 1, let index = pending.firstIndex(where: { $0.event.eventID == receipt.eventID }),
+              pending[index].attempts > 0 else { return nil }
+        return pending.remove(at: index).event
+    }
+
+    func nextRetry(at now: Date, outstanding: Set<UUID>) -> Date? {
+        pending.compactMap { item -> Date? in
+            guard let last = item.lastAttempt, item.attempts < 3, item.delivery != .deferred,
+                  !outstanding.contains(item.event.eventID), item.event.validatedZone(at: now) != nil else { return nil }
+            let due = max(now, last.addingTimeInterval(Self.retryInterval))
+            return due.timeIntervalSince(item.event.occurredAt) <= WatchCheckIn.lifetime ? due : nil
+        }.min()
+    }
+
+    mutating func transfers(at now: Date, outstanding: Set<UUID>, manual: Bool = false,
+                            reachable: Bool = false) -> [Item] {
+        var events: [Item] = []
+        for index in pending.indices {
+            let item = pending[index]
+            guard !outstanding.contains(item.event.eventID), item.event.validatedZone(at: now) != nil else { continue }
+            if item.delivery != .deferred {
+                guard manual || item.attempts < 3 else { continue }
+                if !manual || item.delivery == .live, let last = item.lastAttempt,
+                   now.timeIntervalSince(last) < Self.retryInterval { continue }
+                pending[index].attempts = min(item.attempts, 2) + 1
+            }
+            pending[index].lastAttempt = now
+            pending[index].delivery = reachable && item.attempts == 0 ? .live : .queued
+            events.append(pending[index])
+        }
+        return events
+    }
+
+    mutating func deferTransfer(_ id: UUID, attemptedAt: Date, delivery: Delivery) -> Bool {
+        guard let index = pending.firstIndex(where: { $0.event.eventID == id }),
+              pending[index].lastAttempt == attemptedAt, pending[index].delivery == delivery,
+              delivery == .live || delivery == .queued else { return false }
+        pending[index].delivery = .deferred
+        return true
+    }
+
+    mutating func finishTransfer(_ id: UUID, attemptedAt: Date, success: Bool) -> Bool {
+        guard let index = pending.firstIndex(where: { $0.event.eventID == id }),
+              pending[index].lastAttempt == attemptedAt, pending[index].delivery == .queued else { return false }
+        pending[index].delivery = success ? .sent : .failed
+        return true
+    }
+
+    mutating func removeExpired(at now: Date) -> Int {
+        let previous = pending.count
+        pending.removeAll { now.timeIntervalSince($0.event.occurredAt) > WatchCheckIn.lifetime }
+        return previous - pending.count
+    }
+}
+
+struct WatchActivity: Codable, Equatable, Sendable {
+    let move: Double?
+    let exercise: Double?
+    let stand: Double?
+    let moveValue: Int?
+    let usesMoveTime: Bool
+    let hasReference: Bool
+
+    var hasProgress: Bool { move != nil || exercise != nil || stand != nil }
+
+    var isValid: Bool {
+        (hasProgress || moveValue != nil) && (moveValue ?? 0) >= 0
+            && [move, exercise, stand].compactMap { $0 }.allSatisfy { (0...1).contains($0) }
+    }
+
+    var moveText: String? {
+        guard let moveValue else { return nil }
+        let unit = usesMoveTime ? "分钟" : "千卡"
+        if moveValue == 0, let move, move > 0 { return "活动不足 1 \(unit)" }
+        return "活动 \(moveValue) \(unit)"
+    }
+
+    var ringText: String {
+        func percent(_ fraction: Double?) -> String {
+            guard let fraction, (0...1).contains(fraction) else { return "暂无" }
+            if fraction > 0, fraction < 0.01 { return "不足 1%" }
+            if fraction == 1 { return "100%" }
+            return "\(min(99, Int((fraction * 100).nextUp)))%"
+        }
+        return "活动 \(percent(move))，锻炼 \(percent(exercise))，站立 \(percent(stand))"
+    }
+}
 
 enum DailyState: String, Codable, Sendable {
     case great = "状态很棒"
@@ -11,14 +347,48 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
     static let key = "WatchHealth.snapshot.v1"
     private static let clockTolerance: TimeInterval = 5 * 60
 
+    static func supports(_ version: Int?) -> Bool {
+        (1...2).contains(version ?? 1)
+    }
+
     let recoveryScore: Int?
     let state: DailyState?
     let sleepMinutes: Int?
     let steps: Int?
-    let updatedAt: Date
+    var updatedAt: Date
+    var schemaVersion: Int?
+    var readAt: Date?
+    var emptyReason: String?
+    var sleepScore: Int?
+    var sleepOngoing: Bool?
+    var recoveryBuilding: Bool?
+    var stressScore: Int?
+    var dailyHRV: Double?
+    var activity: WatchActivity?
 
     static func empty(at date: Date) -> WatchSnapshot {
         WatchSnapshot(recoveryScore: nil, state: nil, sleepMinutes: nil, steps: nil, updatedAt: date)
+    }
+
+    static func clear(at date: Date, reason: String? = nil) -> WatchSnapshot {
+        var packet = empty(at: date)
+        packet.schemaVersion = 2
+        packet.emptyReason = reason
+        return packet
+    }
+
+    func published(at date: Date) -> WatchSnapshot {
+        var packet = self
+        packet.updatedAt = date
+        return packet
+    }
+
+    func hasSameContent(as other: WatchSnapshot) -> Bool {
+        guard (schemaVersion ?? 1) == (other.schemaVersion ?? 1) else { return false }
+        var packet = published(at: other.updatedAt)
+        packet.schemaVersion = other.schemaVersion
+        packet.readAt = other.readAt
+        return packet == other
     }
 
     func encoded() throws -> Data {
@@ -27,16 +397,27 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
 
     func hasValidTimestamp(at date: Date) -> Bool {
         let offset = updatedAt.timeIntervalSince(date)
-        return offset.isFinite && offset <= Self.clockTolerance
+        guard offset.isFinite, offset <= Self.clockTolerance else { return false }
+        guard let readAt else { return true }
+        let reportOffset = readAt.timeIntervalSince(min(date, updatedAt))
+        return reportOffset.isFinite && reportOffset <= Self.clockTolerance
     }
 
     static func decode(_ data: Data, newerThan previous: WatchSnapshot? = nil, at now: Date = Date()) -> WatchSnapshot? {
-        guard let snapshot = try? JSONDecoder().decode(WatchSnapshot.self, from: data),
+        guard var snapshot = try? JSONDecoder().decode(WatchSnapshot.self, from: data),
               snapshot.hasValidTimestamp(at: now),
               (0...100).contains(snapshot.recoveryScore ?? 0),
               (snapshot.sleepMinutes ?? 0) >= 0, (snapshot.steps ?? 0) >= 0 else { return nil }
         if let previous, previous.hasValidTimestamp(at: now),
            snapshot.updatedAt <= previous.updatedAt { return nil }
+        guard (0...100).contains(snapshot.sleepScore ?? 0), (0...100).contains(snapshot.stressScore ?? 0),
+              snapshot.activity?.isValid != false, (snapshot.dailyHRV ?? 1) > 0,
+              snapshot.dailyHRV?.isFinite != false else { return nil }
+        if snapshot.sleepOngoing == true && (snapshot.sleepScore != nil || snapshot.recoveryScore != nil || snapshot.state != nil) {
+            return nil
+        }
+        if snapshot.recoveryScore == nil { snapshot.recoveryBuilding = nil }
+        if snapshot.hasReadings { snapshot.emptyReason = nil }
         return snapshot
     }
 
@@ -45,7 +426,57 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
     }
 
     func isVisible(at date: Date, calendar: Calendar = .current) -> Bool {
-        isCurrent(at: date, calendar: calendar) && (recoveryScore != nil || state != nil || sleepMinutes != nil || steps != nil)
+        isCurrent(at: date, calendar: calendar) && hasReadings
+    }
+
+    var hasReadings: Bool {
+        recoveryScore != nil || state != nil || sleepMinutes != nil || steps != nil
+            || sleepScore != nil || stressScore != nil || dailyHRV != nil || activity != nil
+    }
+
+    var level: RecoveryLevel? { recoveryScore.map { RecoveryLevel(score: $0) } }
+    var recoveryText: String {
+        guard let level else { return "暂无恢复分" }
+        return level.zoneLabel + (recoveryBuilding == true ? " · 建立中" : "")
+    }
+
+    var sleepGlance: String {
+        if sleepOngoing == true { return "记录中" }
+        return sleepScore.map { "\($0) 分" } ?? sleepText
+    }
+
+    var thirdTitle: String { stressScore == nil ? "今日状态" : "压力参考" }
+    var thirdGlance: String { stressScore.map { "\($0) 分" } ?? stateText }
+    var timeTitle: String { readAt == nil ? "更新于" : "报告截至" }
+
+    var dailyHRVText: String? {
+        guard let dailyHRV, dailyHRV.isFinite, dailyHRV > 0 else { return nil }
+        if dailyHRV < 0.1 { return "心率变异性日均不足 0.1 毫秒" }
+        return "心率变异性日均 \(String(format: "%.1f", dailyHRV)) 毫秒"
+    }
+
+    var partialReading: String? {
+        guard recoveryScore == nil, sleepMinutes == nil, sleepScore == nil, stressScore == nil, state == nil else { return nil }
+        if steps != nil { return stepsText }
+        if let move = activity?.moveText { return move }
+        if let dailyHRVText { return dailyHRVText }
+        return activity?.ringText
+    }
+
+    struct AccessoryReadings: Equatable, Sendable {
+        let first: String
+        let second: String?
+
+        var summary: String { [first, second].compactMap { $0 }.joined(separator: " · ") }
+    }
+
+    var accessoryReadings: AccessoryReadings? {
+        let status = stressScore.map { "压力参考 \($0)" } ?? state.map { "今日状态：\($0.rawValue)" }
+        if sleepScore != nil || sleepMinutes != nil {
+            return AccessoryReadings(first: "睡眠 \(sleepGlance)", second: status)
+        }
+        guard let first = status ?? partialReading ?? (steps == nil ? nil : stepsText) else { return nil }
+        return AccessoryReadings(first: first, second: nil)
     }
 
     var stateText: String { state?.rawValue ?? "暂未评估" }
@@ -58,6 +489,69 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
         let hours = minutes / 60
         let remainder = minutes % 60
         return remainder == 0 ? "\(hours)小时" : "\(hours)小时\(remainder)分"
+    }
+}
+
+extension WatchSnapshot {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let version: Int?
+        if fields.contains(.schemaVersion) {
+            version = try fields.decode(Int.self, forKey: .schemaVersion)
+        } else {
+            version = nil
+        }
+        guard Self.supports(version) else {
+            throw DecodingError.dataCorruptedError(forKey: .schemaVersion, in: fields, debugDescription: "不支持的快照版本")
+        }
+        self.init(recoveryScore: try fields.decodeIfPresent(Int.self, forKey: .recoveryScore),
+                  state: try fields.decodeIfPresent(DailyState.self, forKey: .state),
+                  sleepMinutes: try fields.decodeIfPresent(Int.self, forKey: .sleepMinutes),
+                  steps: try fields.decodeIfPresent(Int.self, forKey: .steps),
+                  updatedAt: try fields.decode(Date.self, forKey: .updatedAt), schemaVersion: version)
+        guard version == 2 else { return }
+        readAt = try fields.decodeIfPresent(Date.self, forKey: .readAt)
+        emptyReason = try fields.decodeIfPresent(String.self, forKey: .emptyReason)
+        sleepScore = try fields.decodeIfPresent(Int.self, forKey: .sleepScore)
+        sleepOngoing = try fields.decodeIfPresent(Bool.self, forKey: .sleepOngoing)
+        recoveryBuilding = try fields.decodeIfPresent(Bool.self, forKey: .recoveryBuilding)
+        stressScore = try fields.decodeIfPresent(Int.self, forKey: .stressScore)
+        dailyHRV = try fields.decodeIfPresent(Double.self, forKey: .dailyHRV)
+        activity = try fields.decodeIfPresent(WatchActivity.self, forKey: .activity)
+    }
+}
+
+struct WatchSnapshotCache {
+    struct Update {
+        let snapshot: WatchSnapshot
+        let repairedCache: Bool
+    }
+
+    let file: URL
+
+    func load(at now: Date, legacy: @autoclosure () -> Data?) throws -> WatchSnapshot? {
+        let data: Data
+        do {
+            data = try Data(contentsOf: file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            guard let fallback = legacy() else { return nil }
+            data = fallback
+        }
+        return WatchSnapshot.decode(data, at: now)
+    }
+
+    func update(_ data: Data?, current: WatchSnapshot?, at now: Date,
+                legacy: @autoclosure () -> Data?) throws -> Update? {
+        let stored = try load(at: now, legacy: legacy())
+        let latest = [stored, current].compactMap { $0 }.filter { $0.hasValidTimestamp(at: now) }
+            .max { $0.updatedAt < $1.updatedAt }
+        guard let data, let incoming = WatchSnapshot.decode(data, newerThan: stored, at: now) else {
+            guard let latest, latest != current else { return nil }
+            return Update(snapshot: latest, repairedCache: false)
+        }
+        if let latest, incoming.updatedAt <= latest.updatedAt, incoming != latest { return nil }
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return Update(snapshot: incoming, repairedCache: current != nil && stored != current)
     }
 }
 
@@ -104,6 +598,13 @@ struct WatchSnapshotDisplay: Equatable, Sendable {
     let notice: Notice?
     let score: Int?
     let updatedAt: Date?
+    let readAt: Date?
+    let readings: WatchSnapshot.AccessoryReadings?
+    let clockText: String?
+    let relevanceInterval: DateInterval?
+    let recoveryText: String?
+    let hint: String?
+    let compactHint: String?
 
     init(date: Date, snapshot: WatchSnapshot? = nil, calendar: Calendar = .current) {
         self.date = date
@@ -111,15 +612,47 @@ struct WatchSnapshotDisplay: Equatable, Sendable {
             notice = nil
             score = snapshot.recoveryScore
             updatedAt = snapshot.updatedAt
+            readAt = snapshot.readAt
+            readings = snapshot.accessoryReadings
+            let stamp = snapshot.readAt ?? snapshot.updatedAt
+            clockText = String(format: "%02d:%02d", calendar.component(.hour, from: stamp),
+                               calendar.component(.minute, from: stamp))
+            relevanceInterval = Self.relevanceInterval(for: snapshot, at: date, calendar: calendar)
+            recoveryText = snapshot.level == nil ? nil : snapshot.recoveryText
+            hint = nil
+            compactHint = nil
         } else {
             score = nil
             updatedAt = nil
+            readAt = nil
+            readings = nil
+            clockText = nil
+            relevanceInterval = nil
+            recoveryText = nil
             if let snapshot, snapshot.isCurrent(at: date, calendar: calendar) {
                 notice = .empty
+                switch snapshot.emptyReason {
+                case "unavailable":
+                    hint = "手机暂时无法读取健康数据。仍可记录喝水和慢呼吸。"
+                    compactHint = "健康数据不可用"
+                case "pending":
+                    hint = "请先打开手机应用，检查健康读取权限，再刷新“今日”。"
+                    compactHint = "请检查读取权限"
+                case "failed":
+                    hint = "手机读取失败，请稍后在手机上刷新“今日”。"
+                    compactHint = "手机读取失败"
+                default:
+                    hint = Notice.empty.hint
+                    compactHint = Notice.empty.complicationHint
+                }
             } else if let snapshot, snapshot.updatedAt < date {
                 notice = .expired
+                hint = "数据可能已过期。请在手机上刷新“今日”。"
+                compactHint = Notice.expired.complicationHint
             } else {
                 notice = .waiting
+                hint = Notice.waiting.hint
+                compactHint = Notice.waiting.complicationHint
             }
         }
     }
@@ -129,10 +662,23 @@ struct WatchSnapshotDisplay: Equatable, Sendable {
         return score.map { "恢复分 \($0)" } ?? "暂无恢复分"
     }
 
-    var complicationLabel: String {
-        guard let notice else { return scoreText }
-        return "\(notice.rawValue)。\(notice.hint)"
+    var summary: String? { readings?.summary }
+
+    var timeLabel: String? {
+        guard let clockText else { return nil }
+        return readAt == nil ? "更新于 \(clockText)" : "报告截至 \(clockText)"
     }
+
+    var complicationLabel: String {
+        guard let notice else { return [scoreText, recoveryText].compactMap { $0 }.joined(separator: "，") }
+        return "\(notice.rawValue)。\(notice == .empty ? hint ?? notice.hint : notice.hint)"
+    }
+
+    var rectangularLabel: String {
+        [complicationLabel, summary].compactMap { $0 }.joined(separator: "，")
+    }
+
+    var zone: RecoveryLevel.Zone? { score.map { RecoveryLevel(score: $0).zone } }
 
     var compactText: String {
         switch notice {
@@ -148,14 +694,75 @@ struct WatchSnapshotDisplay: Equatable, Sendable {
         return score.map { "恢复 \($0)" } ?? scoreText
     }
 
-    static func timeline(snapshot: WatchSnapshot?, at now: Date, calendar: Calendar = .current) -> [WatchSnapshotDisplay] {
-        var entries = [WatchSnapshotDisplay(date: now, snapshot: snapshot, calendar: calendar)]
-        guard let snapshot, snapshot.hasValidTimestamp(at: now),
-              let day = calendar.dateInterval(of: .day, for: snapshot.updatedAt), day.end > now else { return entries }
-        if day.start > now {
-            entries.append(WatchSnapshotDisplay(date: day.start, snapshot: snapshot, calendar: calendar))
+    var dialLabel: String {
+        if let zone { return "恢复·\(zone.rawValue)" }
+        return compactHint ?? "恢复分"
+    }
+
+    var inlineText: String {
+        guard let score else { return scoreText }
+        return "\(dialLabel) \(score)"
+    }
+
+    var compactRectangularText: String {
+        if score == nil, let readings { return readings.first }
+        return compactText
+    }
+
+    var relevanceDuration: TimeInterval? {
+        guard let relevanceInterval, date >= relevanceInterval.start else { return nil }
+        return relevanceInterval.end.timeIntervalSince(date)
+    }
+
+    private static func relevanceInterval(for snapshot: WatchSnapshot, at date: Date, calendar: Calendar) -> DateInterval? {
+        guard snapshot.recoveryScore != nil,
+              let day = calendar.dateInterval(of: .day, for: date),
+              let start = calendar.dateInterval(of: .minute, for: snapshot.readAt ?? snapshot.updatedAt)?.start,
+              start >= day.start, start < day.end else { return nil }
+        let end = min(start.addingTimeInterval(60 * 60), day.end)
+        return end > date ? DateInterval(start: start, end: end) : nil
+    }
+
+    static func statusDates(snapshot: WatchSnapshot?, water: WatchWaterBalance? = nil, at now: Date,
+                            calendar: Calendar = .current) -> [Date] {
+        var dates: Set<Date> = [now]
+        func includeDay(of stamp: Date) {
+            guard let day = calendar.dateInterval(of: .day, for: stamp), day.end > now else { return }
+            if day.start > now { dates.insert(day.start) }
+            dates.insert(day.end)
         }
-        entries.append(WatchSnapshotDisplay(date: day.end, snapshot: snapshot, calendar: calendar))
-        return entries
+        if let snapshot, snapshot.hasValidTimestamp(at: now) { includeDay(of: snapshot.updatedAt) }
+        if let water, water.isValid(at: now) { includeDay(of: water.updatedAt) }
+        return dates.sorted()
+    }
+
+    static func timeline(snapshot: WatchSnapshot?, at now: Date, calendar: Calendar = .current) -> [WatchSnapshotDisplay] {
+        statusDates(snapshot: snapshot, at: now, calendar: calendar).map {
+            WatchSnapshotDisplay(date: $0, snapshot: snapshot, calendar: calendar)
+        }
+    }
+}
+
+struct WatchComplicationTimeline: Sendable {
+    let entries: [WatchSnapshotDisplay]
+
+    init(snapshot: WatchSnapshot?, at now: Date, calendar: Calendar = .current) {
+        entries = WatchSnapshotDisplay.timeline(snapshot: snapshot, at: now, calendar: calendar)
+    }
+
+    var nextReload: Date? { entries.count > 1 ? entries.last?.date : nil }
+    var relevanceInterval: DateInterval? { entries.compactMap(\.relevanceInterval).first }
+
+    func requiresReload(comparedTo previous: WatchComplicationTimeline) -> Bool {
+        guard entries.count == previous.entries.count else { return true }
+        for index in entries.indices {
+            let current = entries[index]
+            let old = previous.entries[index]
+            if index > 0 && current.date != old.date { return true }
+            if current.notice != old.notice || current.score != old.score || current.readings != old.readings
+                || current.recoveryText != old.recoveryText || current.timeLabel != old.timeLabel
+                || current.hint != old.hint || current.compactHint != old.compactHint { return true }
+        }
+        return false
     }
 }

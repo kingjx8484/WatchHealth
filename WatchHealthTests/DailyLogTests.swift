@@ -25,13 +25,13 @@ final class DailyLogTests: XCTestCase {
         XCTAssertFalse(counts.canUndoDrink)
         XCTAssertEqual(counts.waterLabels(using: goals).amount, "0 / 900 毫升")
         XCTAssertEqual(counts.waterLabels(using: goals).add, "+ 125 毫升")
-        counts.drink()
-        counts.drink()
+        counts.drink(goals[.cup])
+        counts.drink(goals[.cup])
         XCTAssertTrue(counts.canUndoDrink)
         XCTAssertEqual(counts.waterCaption, "今日喝水 · 2 杯")
         XCTAssertEqual(counts.waterLabels(using: goals).amount, "250 / 900 毫升")
         goals[.cup] = 300
-        XCTAssertEqual(counts.waterLabels(using: goals).amount, "600 / 900 毫升")
+        XCTAssertEqual(counts.waterLabels(using: goals).amount, "250 / 900 毫升")
         XCTAssertEqual(counts.waterLabels(using: goals).add, "+ 300 毫升")
         counts.undoDrink()
         counts.undoDrink()
@@ -72,7 +72,9 @@ final class DailyLogTests: XCTestCase {
         XCTAssertTrue(log.isCurrent(at: midnight, timeZone: zone))
         XCTAssertEqual(log.counts, CheckIns())
         log.load(at: before, timeZone: zone)
-        XCTAssertEqual(log.counts, CheckIns(cups: 1))
+        XCTAssertEqual(log.counts?.cups, 1)
+        XCTAssertEqual(log.counts?.breaths, 0)
+        XCTAssertEqual(log.counts?.water().value, 250)
         XCTAssertEqual(CheckIns.dayKey(at: midnight, timeZone: zone), "WatchHealth.daily.2025-1-1")
     }
 
@@ -138,7 +140,9 @@ final class DailyLogTests: XCTestCase {
         log.record(at: instant, timeZone: east) { $0.finishBreathing() }
         XCTAssertEqual(log.counts, CheckIns(breaths: 1))
         log.load(at: instant, timeZone: west)
-        XCTAssertEqual(log.counts, CheckIns(cups: 1))
+        XCTAssertEqual(log.counts?.cups, 1)
+        XCTAssertEqual(log.counts?.breaths, 0)
+        XCTAssertEqual(log.counts?.water().value, 250)
         log.load(at: instant, timeZone: east)
         XCTAssertEqual(log.counts, CheckIns(breaths: 1))
     }
@@ -195,17 +199,17 @@ final class DailyLogTests: XCTestCase {
         log.record(at: today) { $0.drink() }
         log.record(at: today) { $0.finishBreathing() }
         let restored = DailyLog(defaults: defaults, now: today)
-        XCTAssertEqual(restored.counts.cups, 1)
-        XCTAssertEqual(restored.counts.breaths, 1)
+        XCTAssertEqual(restored.counts?.cups, 1)
+        XCTAssertEqual(restored.counts?.breaths, 1)
         restored.record(at: tomorrow) { $0.drink() }
-        XCTAssertEqual(restored.counts.cups, 1)
-        XCTAssertEqual(restored.counts.breaths, 0)
+        XCTAssertEqual(restored.counts?.cups, 1)
+        XCTAssertEqual(restored.counts?.breaths, 0)
         restored.record(at: tomorrow) { $0.undoDrink() }
         log.load(at: tomorrow)
         XCTAssertEqual(log.counts, CheckIns())
         log.load(at: today)
-        XCTAssertEqual(log.counts.breaths, 1)
-        XCTAssertEqual(log.counts.cups, 1)
+        XCTAssertEqual(log.counts?.breaths, 1)
+        XCTAssertEqual(log.counts?.cups, 1)
     }
 
     func testBreathTimingAndExpansion() {

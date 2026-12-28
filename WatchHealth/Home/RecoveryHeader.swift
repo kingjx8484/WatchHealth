@@ -8,6 +8,7 @@ struct RecoveryHeader: View {
     let cards: TodayCards
     let showsSummary: Bool
     private var report: RecoveryReport { cards.report }
+    private var recoveryColor: Color { report.level?.zone.color ?? .secondary }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -38,7 +39,7 @@ struct RecoveryHeader: View {
             layout {
                 if typeSize.isAccessibilitySize {
                     ReadingLine(value: report.score.map { String($0) } ?? "—", unit: "恢复分",
-                                font: .largeTitle.bold(), unitFont: .headline, unitColor: HealthStyle.mint)
+                                font: .largeTitle.bold(), unitFont: .headline, unitColor: recoveryColor)
                 } else {
                     scoreRing
                 }
@@ -46,8 +47,9 @@ struct RecoveryHeader: View {
                     if let level = report.level {
                         Label(level.rawValue, systemImage: "sparkles")
                             .font(.headline.bold()).padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(HealthStyle.mint, in: Capsule())
+                            .background(recoveryColor, in: Capsule())
                             .foregroundStyle(AppTab.today.start)
+                            .accessibilityLabel(Text(level.zoneLabel))
                     }
                     if cards.showsBuilding {
                         Label("建立中", systemImage: "circle.dotted")
@@ -86,13 +88,13 @@ struct RecoveryHeader: View {
 
     private var scoreRing: some View {
         ZStack {
-            ProgressRing(fraction: report.score.map { Double($0) / 100 }, color: .white, width: 13,
-                         track: .white.opacity(0.2), endColor: HealthStyle.mint)
+            ProgressRing(fraction: report.score.map { Double($0) / 100 }, color: recoveryColor, width: 13,
+                         track: .white.opacity(0.2), endColor: recoveryColor)
             Circle().stroke(.white.opacity(0.42), style: StrokeStyle(lineWidth: 3, dash: [1, 6])).padding(21)
             VStack(spacing: 0) {
                 Text(report.score.map { String($0) } ?? "—")
                     .font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
-                Text("恢复分").font(.subheadline.weight(.medium)).foregroundStyle(HealthStyle.mint)
+                Text("恢复分").font(.subheadline.weight(.medium)).foregroundStyle(recoveryColor)
             }
             .lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 24)
         }
@@ -130,6 +132,7 @@ private struct ScoreExplanation: View {
         NavigationStack {
             List {
                 Section("恢复分") {
+                    Text("恢复分 0 至 54 分为红区，55 至 69 分为黄区，70 分起为绿区。绿区内，85 分起显示“黄金恢复”。颜色不代表今日状态或压力。")
                     Text("夜间心率变异性占 40%，睡眠心率占 25%，实际睡眠时长占 20%，深睡和快速眼动睡眠占比占 15%。缺项时仅按可用项目加权，没有数据就不评分。")
                     Text("仅统计前一晚 18 时至当天中午的核心、深度和快速眼动睡眠。每晚先取睡着时的心率与心率变异性中位数，再用此前 28 晚的中位数作为个人基线。")
                     Text("实际睡眠显示当晚睡着的时长，与此前 28 晚有效时长的中位数比较，不把缺失的夜晚当作零。")

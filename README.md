@@ -109,3 +109,5 @@ open WatchHealth.xcodeproj
 未签名 IPA 需要自己签名后安装（SideStore / AltStore 等工具）。免费 Apple ID 签名有效期 7 天，到期需续签；HealthKit 权限在首次打开时按数据类型逐项授权，只读、不写。
 
 注意：自签时 App 的 bundle id 会被改成签名工具生成的 id，HealthKit entitlement 需要签名工具保留；如果授权页不出现，检查签名时是否丢了 HealthKit 能力。
+
+构建：GitHub Actions 自动编译未签名 IPA，产物在 Actions 运行页的 Artifacts 下载。

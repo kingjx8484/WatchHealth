@@ -1,4 +1,5 @@
 import Charts
+import Foundation
 import HealthKit
 import SwiftUI
 
@@ -23,50 +24,61 @@ struct ECGRecordRow: View {
 
 @MainActor
 struct ECGDetailView: View {
-    let recording: HKElectrocardiogram
+    @Environment(HomeModel.self) private var home
+    let identifier: UUID
     let manager: HealthKitManager
-    @State private var waveform: QueryResult<ECGWaveform>?
+    @State private var record: DetailResponse<HKElectrocardiogram>?
+    @State private var waveform: DetailResponse<ECGWaveform>?
+    @State private var attempt = 0
 
     var body: some View {
+        let request = "\(home.revision(for: .ecg)):\(identifier):\(attempt)"
         List {
-            Section("记录信息") {
-                ECGRecordRow(recording: recording)
-                LabeledContent("来源", value: recording.sourceRevision.source.name)
-            }
-            Section("心电图波形 · 类似 I 导联") {
-                switch waveform {
-                case .none:
-                    ProgressView("正在读取电压…")
-                case .some(.empty):
-                    Text("这条记录没有可读的电压数据").foregroundStyle(.secondary)
-                case .some(.failed):
-                    Button("波形读取失败，点击重试") { Task { await loadWaveform() } }
-                case .some(.value(let data)):
-                    waveformChart(data)
+            switch record?.visible(for: request) {
+            case .none: ProgressView("正在读取心电图…")
+            case .some(.empty): Text("这条记录已不可读，请检查健康权限。").foregroundStyle(.secondary)
+            case .some(.failed): Button("读取失败，点击重试") { attempt += 1 }
+            case .some(.value(let recording)):
+                Section("记录信息") {
+                    ECGRecordRow(recording: recording)
+                    LabeledContent("来源", value: recording.sourceRevision.source.name)
+                }
+                Section("心电图波形 · 类似 I 导联") {
+                    switch waveform?.visible(for: request) {
+                    case .none: ProgressView("正在读取电压…")
+                    case .some(.empty): Text("这条记录没有可读的电压数据").foregroundStyle(.secondary)
+                    case .some(.failed): Button("波形读取失败，点击重试") { attempt += 1 }
+                    case .some(.value(let data)): waveformChart(data)
+                    }
                 }
             }
         }
         .navigationTitle("心电图详情")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: recording.uuid) { await loadWaveform() }
+        .task(id: request) { await loadWaveform(for: request) }
     }
 
-    private func loadWaveform() async {
+    private func loadWaveform(for request: String) async {
+        record = nil
         waveform = nil
+        let current = await manager.recording(with: identifier)
+        guard !Task.isCancelled else { return }
+        record = DetailResponse(request: request, result: current)
+        guard case .value(let recording) = current else { return }
         let response = await manager.waveform(for: recording)
         guard !Task.isCancelled else { return }
-        waveform = response
+        waveform = DetailResponse(request: request, result: response)
     }
 
     private func waveformChart(_ data: ECGWaveform) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("电压（mV）")
+            Text("电压（毫伏）")
             Chart(data.points) { point in
                 if data.points.count == 1 {
-                    PointMark(x: .value("时间（秒）", point.seconds), y: .value("电压（mV）", point.millivolts))
+                    PointMark(x: .value("时间（秒）", point.seconds), y: .value("电压（毫伏）", point.millivolts))
                         .foregroundStyle(.pink)
                 } else {
-                    LineMark(x: .value("时间（秒）", point.seconds), y: .value("电压（mV）", point.millivolts))
+                    LineMark(x: .value("时间（秒）", point.seconds), y: .value("电压（毫伏）", point.millivolts))
                         .lineStyle(StrokeStyle(lineWidth: 1.2))
                         .foregroundStyle(.pink)
                 }

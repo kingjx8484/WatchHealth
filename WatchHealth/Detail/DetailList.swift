@@ -1,12 +1,23 @@
 import HealthKit
 import SwiftUI
 
+struct DetailResponse<Value: Sendable> {
+    let request: String
+    let result: QueryResult<Value>
+
+    func visible(for current: String) -> QueryResult<Value>? {
+        request == current ? result : nil
+    }
+}
+
 @MainActor
 struct DetailList<Content: View>: View {
+    @Environment(HomeModel.self) private var home
     let metric: HealthMetric
     let manager: HealthKitManager
     private let content: Content
-    @State private var records: QueryResult<[MetricSample]>?
+    @State private var records: DetailResponse<[MetricSample]>?
+    @State private var attempt = 0
 
     init(metric: HealthMetric, manager: HealthKitManager, @ViewBuilder content: () -> Content) {
         self.metric = metric
@@ -15,22 +26,24 @@ struct DetailList<Content: View>: View {
     }
 
     var body: some View {
+        let request = "\(home.revision(for: metric)):\(attempt)"
         List {
+            if home.needsAccessGuide || home.snapshots[metric.id]?.hasReadableData == false {
+                HealthAccessPanel().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }
             content
             Section(recordsTitle) {
-                switch records {
+                switch records?.visible(for: request) {
                 case .none:
                     ProgressView("正在读取采样…")
                 case .some(.empty):
                     Text("暂无可读记录").foregroundStyle(.secondary)
                 case .some(.failed):
-                    Button("采样读取失败，点击重试") { Task { await loadRecords() } }
+                    Button("采样读取失败，点击重试") { attempt += 1 }
                 case .some(.value(let samples)):
                     ForEach(samples) { sample in
                         if case .electrocardiogram(let recording) = sample.value {
-                            NavigationLink {
-                                ECGDetailView(recording: recording, manager: manager)
-                            } label: {
+                            NavigationLink(value: DashboardRoute.recording(recording.uuid)) {
                                 ECGRecordRow(recording: recording)
                             }
                         } else {
@@ -42,19 +55,17 @@ struct DetailList<Content: View>: View {
         }
         .navigationTitle(metric.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: metric.id) { await loadRecords() }
+        .task(id: request) {
+            records = nil
+            let response = await manager.rawSamples(for: metric)
+            guard !Task.isCancelled else { return }
+            records = DetailResponse(request: request, result: response)
+        }
     }
 
     private var recordsTitle: String {
         if case .electrocardiogram = metric.source { return "心电图记录 · 最近 50 条" }
         return "原始采样 · 最近 50 条"
-    }
-
-    private func loadRecords() async {
-        records = nil
-        let response = await manager.rawSamples(for: metric)
-        guard !Task.isCancelled else { return }
-        records = response
     }
 
     private func sampleRow(_ sample: MetricSample) -> some View {

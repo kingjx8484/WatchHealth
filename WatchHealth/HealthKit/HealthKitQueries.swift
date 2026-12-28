@@ -1,67 +1,82 @@
 import Foundation
 import HealthKit
 
-extension HealthKitManager {
-    func samples(
-        of type: HKSampleType, matching predicate: NSPredicate, limit: Int = HKObjectQueryNoLimit
-    ) async throws -> [HKSample] {
-        let newestFirst = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKSampleQuery(
-                sampleType: type, predicate: predicate, limit: limit, sortDescriptors: [newestFirst]
-            ) { _, samples, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: samples ?? [])
-                }
-            }
-            store.execute(query)
+struct QuantityStatistics {
+    let aggregation: MetricTrend.Aggregation
+    let options: HKStatisticsOptions
+    let dateOptions: HKQueryOptions
+
+    init(type: HKQuantityType, trend: Bool = false) {
+        let heartMetrics: [HKQuantityTypeIdentifier] = [
+            .heartRate, .heartRateVariabilitySDNN, .restingHeartRate, .walkingHeartRateAverage
+        ]
+        if type.aggregationStyle == .cumulative {
+            aggregation = .sum
+            options = .cumulativeSum
+            dateOptions = .strictStartDate
+        } else {
+            let range = trend && heartMetrics.contains { $0.rawValue == type.identifier }
+            aggregation = range ? .averageAndRange : .average
+            options = range ? [.discreteAverage, .discreteMin, .discreteMax] : .discreteAverage
+            dateOptions = .strictEndDate
         }
+    }
+
+    func predicate(for type: HKQuantityType, in interval: DateInterval) -> HKSamplePredicate<HKQuantitySample> {
+        .quantitySample(type: type, predicate: HKQuery.predicateForSamples(
+            withStart: interval.start, end: interval.end, options: dateOptions
+        ))
+    }
+}
+
+extension HealthKitManager {
+    func run<Query: HKAsyncQuery>(_ query: Query) async throws -> Query.Output {
+        try Task.checkCancellation()
+        do {
+            let output = try await query.result(for: store)
+            try Task.checkCancellation()
+            return output
+        } catch {
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
+    static func recordPredicate(since start: Date?, through end: Date?) -> NSPredicate {
+        HKQuery.predicateForSamples(withStart: start, end: end, options: .strictEndDate)
+    }
+
+    func samples(
+        of type: HKSampleType, matching predicate: NSPredicate, limit: Int? = nil,
+        earliestStartFirst: Bool = false
+    ) async throws -> [HKSample] {
+        try Task.checkCancellation()
+        let order = earliestStartFirst
+            ? SortDescriptor(\HKSample.startDate) : SortDescriptor(\HKSample.endDate, order: .reverse)
+        let query = HKSampleQueryDescriptor<HKSample>(
+            predicates: [.sample(type: type, predicate: predicate)], sortDescriptors: [order], limit: limit
+        )
+        return try await run(query)
     }
 
     func statistic(for type: HKQuantityType, in interval: DateInterval) async throws -> HKQuantity? {
-        let cumulative = type.aggregationStyle == .cumulative
-        let predicate = HKQuery.predicateForSamples(
-            withStart: interval.start, end: interval.end,
-            options: cumulative ? .strictStartDate : .strictEndDate
+        try Task.checkCancellation()
+        let configuration = QuantityStatistics(type: type)
+        let query = HKStatisticsQueryDescriptor(
+            predicate: configuration.predicate(for: type, in: interval), options: configuration.options
         )
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsQuery(
-                quantityType: type, quantitySamplePredicate: predicate,
-                options: cumulative ? .cumulativeSum : .discreteAverage
-            ) { _, statistics, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    let quantity = cumulative ? statistics?.sumQuantity() : statistics?.averageQuantity()
-                    continuation.resume(returning: quantity)
-                }
-            }
-            store.execute(query)
-        }
+        let result = try await run(query)
+        return configuration.aggregation == .sum ? result?.sumQuantity() : result?.averageQuantity()
     }
 
     func dailyStatistics(
-        for type: HKQuantityType, in interval: DateInterval, options: HKStatisticsOptions
-    ) async throws -> HKStatisticsCollection? {
-        let predicate = HKQuery.predicateForSamples(
-            withStart: interval.start, end: interval.end,
-            options: type.aggregationStyle == .cumulative ? .strictStartDate : .strictEndDate
+        for type: HKQuantityType, in interval: DateInterval, configuration: QuantityStatistics
+    ) async throws -> HKStatisticsCollection {
+        try Task.checkCancellation()
+        let query = HKStatisticsCollectionQueryDescriptor(
+            predicate: configuration.predicate(for: type, in: interval), options: configuration.options,
+            anchorDate: interval.start, intervalComponents: DateComponents(day: 1)
         )
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKStatisticsCollectionQuery(
-                quantityType: type, quantitySamplePredicate: predicate, options: options,
-                anchorDate: interval.start, intervalComponents: DateComponents(day: 1)
-            )
-            query.initialResultsHandler = { _, collection, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: collection)
-                }
-            }
-            store.execute(query)
-        }
+        return try await run(query)
     }
 }

@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import UIKit
 
@@ -8,8 +9,9 @@ struct WatchHealthApp: App {
 
     var body: some Scene {
         WindowGroup {
-            HomeView()
+            TabShell()
                 .environment(delegate.home)
+                .environment(\.locale, Locale(identifier: "zh_CN"))
         }
     }
 }
@@ -24,5 +26,14 @@ final class WatchHealthDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         home.restoreObservers()
         return true
+    }
+
+    func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
+        Task { await home.retryPendingSyncs() }
+    }
+
+    func applicationSignificantTimeChange(_ application: UIApplication) {
+        guard application.applicationState == .active else { return }
+        Task { await home.refresh() }
     }
 }

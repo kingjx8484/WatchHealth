@@ -1,19 +1,19 @@
 import SwiftUI
 
 struct MetricCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let metric: HealthMetric
     let snapshot: MetricSnapshot?
     let needsAccess: Bool
+    var placeholder = "正在读取…"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: metric.symbol)
-                    .foregroundStyle(tint)
-                    .accessibilityHidden(true)
+                IconBadge(symbol: metric.symbol, color: tint, size: 30)
                 Text(metric.title)
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .minimumScaleFactor(0.8)
                 if !needsAccess {
                     Spacer(minLength: 0)
@@ -31,7 +31,7 @@ struct MetricCard: View {
                     Text("来源：\(sample.sourceName)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                         .truncationMode(.middle)
                 case .empty:
                     reading("—", time: "暂无可读记录")
@@ -39,7 +39,7 @@ struct MetricCard: View {
                     reading("—", time: "读取失败，请下拉重试")
                 }
             } else {
-                reading("—", time: needsAccess ? "等待授权" : "正在读取…")
+                reading("—", time: placeholder)
             }
             Divider()
             Text(MetricFormatter.summary(snapshot?.today ?? .empty, for: metric))
@@ -49,20 +49,14 @@ struct MetricCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        .background(HealthStyle.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: .black.opacity(0.04), radius: 10, y: 4)
         .accessibilityElement(children: .combine)
     }
 
     private func reading(_ main: String, detail: String = "", time: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(main).font(.title2.bold())
-                if !detail.isEmpty {
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.65)
+            ReadingLine(value: main, unit: detail, font: .title2.bold())
             Text(time).font(.caption).foregroundStyle(.secondary)
         }
         .monospacedDigit()
@@ -70,10 +64,10 @@ struct MetricCard: View {
 
     private var tint: Color {
         switch metric.source {
-        case .sleep: return .indigo
-        case .electrocardiogram, .quantity(_, .perMinute), .quantity(_, .milliseconds): return .pink
-        case .quantity(_, .decibels): return .orange
-        default: return .teal
+        case .sleep: return HealthStyle.purple
+        case .electrocardiogram, .quantity(_, .perMinute), .quantity(_, .milliseconds): return HealthStyle.rose
+        case .quantity(_, .decibels): return HealthStyle.amber
+        default: return HealthStyle.teal
         }
     }
 }

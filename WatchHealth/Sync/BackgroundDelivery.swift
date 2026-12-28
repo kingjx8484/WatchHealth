@@ -16,7 +16,7 @@ final class BackgroundDelivery {
 
     func install(
         using manager: HealthKitManager,
-        onFailure: @escaping @MainActor @Sendable () -> Void,
+        onFailure: @escaping @MainActor @Sendable (HealthMetric) -> Void,
         onUpdate: @escaping @MainActor @Sendable (HealthMetric) async -> Void
     ) {
         for metric in metrics where observers[metric.id] == nil {
@@ -28,7 +28,7 @@ final class BackgroundDelivery {
                         manager.store.stop(query)
                         self.observers[metric.id] = nil
                         self.enabled.remove(metric.id)
-                        onFailure()
+                        onFailure(metric)
                         return
                     }
                     await onUpdate(metric)
@@ -40,14 +40,31 @@ final class BackgroundDelivery {
     }
 
     func enable(using manager: HealthKitManager) async -> Bool {
-        for metric in metrics where observers[metric.id] != nil && !enabled.contains(metric.id) {
+        for metric in metrics where !enabled.contains(metric.id) {
+            guard let observer = observers[metric.id] else { continue }
             do {
                 try await manager.store.enableBackgroundDelivery(for: metric.sampleType, frequency: .immediate)
+                guard observers[metric.id] === observer else { continue }
                 enabled.insert(metric.id)
             } catch {
                 continue
             }
         }
         return observers.count == metrics.count && enabled.count == metrics.count
+    }
+
+    func disable(using manager: HealthKitManager) async -> Bool {
+        for query in observers.values { manager.store.stop(query) }
+        observers.removeAll()
+        enabled.removeAll()
+        var success = true
+        for metric in metrics {
+            do {
+                try await manager.store.disableBackgroundDelivery(for: metric.sampleType)
+            } catch {
+                success = false
+            }
+        }
+        return success
     }
 }

@@ -7,18 +7,25 @@ enum HealthAccess: Equatable {
 
 struct HealthKitManager: Sendable {
     let store: HKHealthStore
-    private let readTypes: Set<HKObjectType>
+    static let dashboardReadTypes: Set<HKObjectType> = {
+        var types = Set(HealthMetric.all.map { $0.sampleType as HKObjectType })
+        types.insert(HKObjectType.activitySummaryType())
+        types.insert(HKCategoryType(.appleStandHour))
+        return types
+    }()
 
     init?() {
         guard HKHealthStore.isHealthDataAvailable() else { return nil }
         store = HKHealthStore()
-        readTypes = Set(HealthMetric.all.map { $0.sampleType as HKObjectType })
     }
 
     func accessStatus(requestAccess: Bool = false) async -> HealthAccess {
+        let readTypes = Self.dashboardReadTypes
         do {
+            try Task.checkCancellation()
             if requestAccess {
                 try await store.requestAuthorization(toShare: [], read: readTypes)
+                try Task.checkCancellation()
             }
             let status = try await store.statusForAuthorizationRequest(toShare: [], read: readTypes)
             switch status {
@@ -32,18 +39,8 @@ struct HealthKitManager: Sendable {
         }
     }
 
-    func snapshot(for metric: HealthMetric, at now: Date, cached: MetricSnapshot? = nil) async -> MetricSnapshot {
+    func snapshot(for metric: HealthMetric, at now: Date) async -> MetricSnapshot {
         let today = DateInterval(start: Calendar.current.startOfDay(for: now), end: now)
-        if let cached {
-            if case .empty = cached.latest {
-                let latest = await result { try await recentSamples(for: metric, before: now, limit: 1).first }
-                return MetricSnapshot(latest: latest, today: cached.today)
-            }
-            guard case .quantity = metric.source else { return cached }
-            let summary = await result { try await dailySummary(for: metric, in: today) }
-            if case .failed = summary { return cached }
-            return MetricSnapshot(latest: cached.latest, today: summary)
-        }
         async let latest = result { try await recentSamples(for: metric, before: now, limit: 1).first }
         async let summary = result { try await dailySummary(for: metric, in: today) }
         return await MetricSnapshot(latest: latest, today: summary)
@@ -57,10 +54,12 @@ struct HealthKitManager: Sendable {
     }
 
     func result<Value: Sendable>(
-        _ query: () async throws -> Value?
+        _ query: @Sendable () async throws -> Value?
     ) async -> QueryResult<Value> {
         do {
+            try Task.checkCancellation()
             guard let value = try await query() else { return .empty }
+            try Task.checkCancellation()
             return .value(value)
         } catch let error as HKError where error.code == .errorNoData {
             return .empty

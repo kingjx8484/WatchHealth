@@ -1,0 +1,257 @@
+import Foundation
+import HealthKit
+
+struct SleepSelection: Equatable, Sendable {
+    enum Direction: Equatable { case previous, next }
+    private var firstSleepStart: Date?
+    private var pinned: DateComponents?
+
+    init(firstSleepStart: Date? = nil) {
+        self.firstSleepStart = firstSleepStart
+    }
+
+    func earliestDay(at now: Date, calendar: Calendar) -> Date {
+        let today = calendar.startOfDay(for: now)
+        guard let start = firstSleepStart, start.timeIntervalSinceReferenceDate.isFinite, start < today else { return today }
+        if calendar.component(.hour, from: start) >= 18 {
+            guard let next = calendar.dateInterval(of: .day, for: start)?.end else { return today }
+            return min(next, today)
+        }
+        return calendar.startOfDay(for: start)
+    }
+
+    func day(at now: Date, calendar: Calendar) -> Date {
+        let today = calendar.startOfDay(for: now)
+        guard let pinned, let date = calendar.date(from: pinned) else { return today }
+        return min(today, max(earliestDay(at: now, calendar: calendar), calendar.startOfDay(for: date)))
+    }
+
+    func canMove(_ direction: Direction, at now: Date, calendar: Calendar) -> Bool {
+        let current = day(at: now, calendar: calendar)
+        switch direction {
+        case .previous: return current > earliestDay(at: now, calendar: calendar)
+        case .next: return current < calendar.startOfDay(for: now)
+        }
+    }
+
+    mutating func updateHistory(firstSleepStart: Date?, at now: Date, calendar: Calendar) {
+        self.firstSleepStart = firstSleepStart
+        pin(day(at: now, calendar: calendar), at: now, calendar: calendar)
+    }
+
+    mutating func returnToToday() {
+        pinned = nil
+    }
+
+    mutating func move(_ direction: Direction, at now: Date, calendar: Calendar) {
+        guard canMove(direction, at: now, calendar: calendar) else { return }
+        let current = day(at: now, calendar: calendar)
+        let next: Date
+        switch direction {
+        case .previous: next = calendar.startOfDay(for: current.addingTimeInterval(-1))
+        case .next:
+            guard let end = calendar.dateInterval(of: .day, for: current)?.end else { return }
+            next = end
+        }
+        pin(next, at: now, calendar: calendar)
+    }
+
+    private mutating func pin(_ date: Date, at now: Date, calendar: Calendar) {
+        pinned = date < calendar.startOfDay(for: now) ? calendar.dateComponents([.era, .year, .month, .day], from: date) : nil
+    }
+}
+
+enum SleepMode: String, CaseIterable, Sendable {
+    case night = "夜间睡眠"
+    case nap = "日间小憩"
+
+    func emptyMessage(hasUnstagedSleep: Bool) -> String {
+        if hasUnstagedSleep { return "这段时间有睡眠记录，但没有分期，暂时无法计算实际睡眠。" }
+        return self == .night ? "这一晚暂无可读的睡眠分期。" : "这一天暂无可读的小憩记录。"
+    }
+
+    func windows(for day: Date, at now: Date, calendar: Calendar) -> [DateInterval] {
+        guard day.timeIntervalSinceReferenceDate.isFinite, now.timeIntervalSinceReferenceDate.isFinite else { return [] }
+        let selected = calendar.startOfDay(for: day)
+        guard selected <= now else { return [] }
+        switch self {
+        case .night:
+            guard let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: selected) else { return [] }
+            return SleepSummary.windows(at: min(noon, now), count: RecoveryReport.historyDays + 1, calendar: calendar)
+        case .nap:
+            var windows: [DateInterval] = []
+            var date = selected
+            for _ in 0...7 {
+                guard let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date),
+                      let evening = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: date),
+                      noon < min(now, evening) else { return [] }
+                windows.append(DateInterval(start: noon, end: min(now, evening)))
+                date = calendar.startOfDay(for: date.addingTimeInterval(-1))
+            }
+            return windows
+        }
+    }
+}
+
+struct SleepGoal: Sendable {
+    static let key = "WatchHealth.sleepGoalMinutes"
+    static let defaultMinutes = 420
+    static let range = 300...540
+    static let step = 30
+    static let choices = Array(stride(from: range.lowerBound, through: range.upperBound, by: step))
+    let minutes: Int
+    var hours: Double { Double(minutes) / 60 }
+    var seconds: TimeInterval { Double(minutes) * 60 }
+
+    init(minutes: Int = SleepGoal.defaultMinutes) {
+        self.minutes = Self.choices.contains(minutes) ? minutes : Self.defaultMinutes
+    }
+}
+
+struct SleepStages: Sendable {
+    struct Bar: Sendable {
+        let row: Int
+        let start: Double
+        let end: Double
+        let previousRow: Int?
+
+        func horizontalRange(width: CGFloat) -> ClosedRange<CGFloat>? {
+            guard width.isFinite, width > 0, start.isFinite, end.isFinite, start >= 0, end <= 1, start < end else { return nil }
+            return (width * CGFloat(start))...(width * CGFloat(end))
+        }
+    }
+
+    struct Portion: Identifiable, Sendable {
+        let stage: HKCategoryValueSleepAnalysis
+        let seconds: TimeInterval
+        let share: Double
+        let displayPercent: Int
+        let meanSeconds: TimeInterval?
+        var differenceMinutes: Double? { meanSeconds.map { (seconds - $0) / 60 } }
+        var id: Int { stage.rawValue }
+    }
+
+    let summary: SleepSummary
+    let span: DateInterval
+    let sessions: [DateInterval]
+    let portions: [Portion]
+    let bars: [Bar]
+    let ticks: [Date]
+    let awakenings: Int
+    let interruptedSeconds: TimeInterval
+
+    func tickOffset(_ index: Int, width: CGFloat) -> CGFloat? {
+        guard ticks.indices.contains(index), ticks.count > 1, width.isFinite, width > 0 else { return nil }
+        return width * (CGFloat(index) / CGFloat(ticks.count - 1))
+    }
+
+    init?(newestFirst summaries: [SleepSummary]) {
+        guard let current = summaries.first, current.recordedSleepDuration != nil,
+              let onset = current.segments.first(where: { $0.stage != .awake })?.start,
+              let wake = current.segments.last(where: { $0.stage != .awake })?.end, onset < wake,
+              let start = current.segments.first?.start, let end = current.segments.last?.end,
+              let width = DashboardMath.positive(end.timeIntervalSince(start)),
+              let total = DashboardMath.positive(current.totalDuration) else { return nil }
+        summary = current
+        span = DateInterval(start: onset, end: wake)
+        let breaks = current.segments.filter { $0.stage == .awake && $0.start >= onset && $0.end <= wake }
+        awakenings = breaks.count
+        interruptedSeconds = breaks.reduce(0) { $0 + $1.duration }
+        let history = summaries.dropFirst().prefix(7).filter { $0.recordedSleepDuration != nil }
+        var previousEnd: Date?
+        var previousRow: Int?
+        var sessionStart: Date?
+        var periods: [DateInterval] = []
+        bars = current.segments.compactMap { segment -> Bar? in
+            guard let row = SleepSummary.stages.firstIndex(of: segment.stage) else { return nil }
+            let adjacent = previousEnd == segment.start
+            if !adjacent { sessionStart = nil }
+            if segment.stage != .awake {
+                if let startOfSession = sessionStart {
+                    periods[periods.count - 1] = DateInterval(start: startOfSession, end: segment.end)
+                } else {
+                    sessionStart = segment.start
+                    periods.append(DateInterval(start: segment.start, end: segment.end))
+                }
+            }
+            let lower = segment.start.timeIntervalSince(start) / width
+            let upper = segment.end.timeIntervalSince(start) / width
+            let bar = Bar(row: row, start: lower, end: upper, previousRow: adjacent ? previousRow : nil)
+            previousEnd = segment.end
+            previousRow = row
+            return bar
+        }
+        sessions = periods
+        let intervals = width < 180 ? 1 : 3
+        ticks = (0...intervals).map { index in
+            index == intervals ? end : start.addingTimeInterval(width * (Double(index) / Double(intervals)))
+        }
+        let durations = SleepSummary.stages.map { current.duration(for: $0) }
+        let shares = durations.map { DashboardMath.fraction($0, of: total) }
+        let percentages = Self.wholePercentages(durations, total: total)
+        portions = SleepSummary.stages.indices.map { index in
+            let stage = SleepSummary.stages[index]
+            let mean = MetricHistory.mean(history.map { $0.duration(for: stage) })
+            return Portion(stage: stage, seconds: durations[index], share: shares[index],
+                           displayPercent: percentages[index], meanSeconds: mean)
+        }
+    }
+
+    private static func wholePercentages(_ durations: [TimeInterval], total: TimeInterval) -> [Int] {
+        let scale = total >= Double.greatestFiniteMagnitude / 100 ? total : 1
+        let divisor = total / scale
+        let numerators = durations.map { ($0 / scale) * 100 }
+        var whole = numerators.map { Int($0 / divisor) }
+        let remainders = numerators.map { $0.truncatingRemainder(dividingBy: divisor) }
+        let remaining = max(0, 100 - whole.reduce(0, +))
+        let order = remainders.indices.sorted { left, right in
+            remainders[left] == remainders[right] ? left < right : remainders[left] > remainders[right]
+        }
+        for index in order.prefix(remaining) { whole[index] += 1 }
+        return whole
+    }
+}
+
+struct SleepDebt: Sendable {
+    static let ceiling = 540
+    let recordedNights: Int
+    let missingMinutes: Int
+    let suggestedMinutes: Int
+    let completion: Double
+    let capped: Bool
+    let hasDeficit: Bool
+
+    init?(newestFirst seconds: [TimeInterval?], goal: SleepGoal) {
+        let recorded = seconds.prefix(7).compactMap { DashboardMath.positive($0) }
+        guard !recorded.isEmpty else { return nil }
+        recordedNights = recorded.count
+        let deficit = recorded.reduce(0.0) { $0 + max(0, goal.seconds - $1) }
+        hasDeficit = deficit > 0
+        missingMinutes = Int((deficit / 60).rounded())
+        let suggestion = goal.minutes + missingMinutes
+        suggestedMinutes = min(Self.ceiling, suggestion)
+        capped = suggestion > Self.ceiling
+        let credited = recorded.reduce(0.0) { $0 + min(goal.seconds, $1) }
+        completion = DashboardMath.fraction(credited, of: goal.seconds * Double(recorded.count))
+    }
+}
+
+struct SleepScore: Sendable {
+    let duration: Int
+    let bedtime: Int
+    let interruptions: Int
+    var total: Int { duration + bedtime + interruptions }
+
+    init(stages: SleepStages, goal: SleepGoal, calendar: Calendar) {
+        let credited = min(stages.summary.asleepDuration, goal.seconds)
+        duration = Int((50 * credited / goal.seconds).rounded())
+        let parts = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: stages.span.start)
+        let minutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        let seconds = minutes * 60 + (parts.second ?? 0)
+        let local = Double(seconds) + Double(parts.nanosecond ?? 0) / 1_000_000_000
+        let outside = min(local, max(0, 22 * 3600 - local))
+        bedtime = max(0, 30 - Int(outside / 360))
+        let penalty = Double(stages.awakenings) * 2 + floor(stages.interruptedSeconds / 300)
+        interruptions = Int(max(0, 20 - penalty))
+    }
+}

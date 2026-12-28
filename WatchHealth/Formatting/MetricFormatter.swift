@@ -4,6 +4,27 @@ import HealthKit
 enum MetricFormatter {
     private static let chinese = Locale(identifier: "zh_CN")
 
+    static func number(_ value: Double?, digits: Int = 0) -> String {
+        guard let value, value.isFinite else { return "—" }
+        let precision = min(15, max(0, digits))
+        return value.formatted(.number.precision(.fractionLength(0...precision)).locale(chinese))
+    }
+
+    static func change(_ value: Double?, unit: String) -> String {
+        guard let value, value.isFinite else { return "基线 —" }
+        let displayed = abs(value) < 0.05 ? 0 : value
+        return "较基线 " + (displayed > 0 ? "+" : "") + number(displayed, digits: 1) + unit
+    }
+
+    static func progressValue(_ progress: GoalProgress, digits: Int = 0) -> String {
+        guard let value = progress.value else { return "—" }
+        let text = number(value, digits: digits)
+        if value < progress.goal, text == number(progress.goal, digits: digits) {
+            return "不足" + text
+        }
+        return text
+    }
+
     static func value(_ value: MetricValue) -> (main: String, detail: String) {
         switch value {
         case .quantity(let number, let unit):
@@ -14,16 +35,13 @@ enum MetricFormatter {
             default: digits = 1
             }
             let scaled = unit.displayValue(number)
-            let text = scaled.formatted(.number.precision(.fractionLength(0...digits)).locale(chinese))
-            return (text, unit.rawValue)
+            return (Self.number(scaled, digits: digits), unit.displayName)
         case .sleepStage(let stage, let seconds):
             return (sleepStage(stage), duration(seconds))
         case .sleepDuration(let seconds):
             return (duration(seconds), "")
         case .electrocardiogram(let recording):
             return (ecgClassification(recording.classification), "")
-        case .cachedECG(let classification):
-            return (ecgClassification(classification), "")
         case .recordingCount(let count):
             return (String(count), "次")
         }
@@ -57,9 +75,21 @@ enum MetricFormatter {
         return "\(day) \(time)"
     }
 
+    static func clock(_ date: Date, calendar: Calendar = .current, includingSeconds: Bool = false) -> String {
+        guard date.timeIntervalSinceReferenceDate.isFinite else { return "—" }
+        let parts = calendar.dateComponents([.hour, .minute, .second], from: date)
+        guard let hour = parts.hour, let minute = parts.minute else { return "—" }
+        if includingSeconds, let second = parts.second { return String(format: "%02d:%02d:%02d", hour, minute, second) }
+        return String(format: "%02d:%02d", hour, minute)
+    }
+
+    static func wholeMinutes(_ seconds: TimeInterval) -> Int? {
+        guard seconds.isFinite, seconds >= 0 else { return nil }
+        return Int(exactly: (seconds / 60).rounded(.down))
+    }
+
     static func duration(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds >= 0,
-              let minutes = Int(exactly: (seconds / 60).rounded(.down)) else { return "—" }
+        guard let minutes = wholeMinutes(seconds) else { return "—" }
         if seconds == 0 { return "0 分钟" }
         if minutes == 0 { return "不足 1 分钟" }
         if minutes < 60 { return "\(minutes) 分钟" }
@@ -75,7 +105,7 @@ enum MetricFormatter {
         case .asleepUnspecified: return "睡着（未分期）"
         case .asleepCore: return "核心睡眠"
         case .asleepDeep: return "深度睡眠"
-        case .asleepREM: return "REM"
+        case .asleepREM: return "快速眼动"
         @unknown default: return "未知阶段"
         }
     }

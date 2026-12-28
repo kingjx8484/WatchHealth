@@ -49,4 +49,34 @@ final class SleepSummaryTests: XCTestCase {
         XCTAssertEqual(summary.totalDuration, 0)
         XCTAssertEqual(summary.asleepDuration, 0)
     }
+
+    func testClippingDoesNotReverseSourcePriorityAndAdjacentWinnersMerge() {
+        let records = [segment(.asleepCore, -60, 5), segment(.asleepDeep, 0, 10),
+                       segment(.asleepDeep, 10, 20), segment(.asleepCore, 15, 80),
+                       segment(.awake, 8, 9), segment(.awake, 8, 9)]
+        let interval = DateInterval(start: midnight, duration: 20 * 60)
+        for input in [records, Array(records.reversed())] {
+            let result = SleepSummary(segments: input, within: interval)
+            XCTAssertEqual(result.segments.map(\.stage), [.asleepDeep, .awake, .asleepDeep])
+            XCTAssertEqual(result.segments.map(\.duration), [480, 60, 660])
+            XCTAssertEqual(result.totalDuration, interval.duration)
+        }
+    }
+
+    func testInvalidDatesReversedAndZeroLengthIntervalsCannotManufactureSleep() {
+        let earlier = Date(timeIntervalSinceReferenceDate: -.infinity)
+        let later = Date(timeIntervalSinceReferenceDate: .infinity)
+        let invalid = Date(timeIntervalSinceReferenceDate: .nan)
+        let records: [SleepSummary.Segment] = [
+            .init(stage: .asleepDeep, start: earlier, end: later),
+            .init(stage: .asleepCore, start: midnight, end: later),
+            .init(stage: .asleepUnspecified, start: invalid, end: later),
+            segment(.asleepREM, 20, 15), segment(.awake, 1, 1)
+        ]
+        let result = SleepSummary(segments: records, within: DateInterval(start: midnight, duration: 3600))
+        XCTAssertFalse(result.hasUnstagedSleep)
+        XCTAssertTrue(result.segments.isEmpty)
+        let empty = SleepSummary(segments: [segment(.asleepCore, -1, 1)], within: DateInterval(start: midnight, duration: 0))
+        XCTAssertTrue(empty.segments.isEmpty)
+    }
 }

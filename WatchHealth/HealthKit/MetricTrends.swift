@@ -2,15 +2,13 @@ import Foundation
 import HealthKit
 
 extension HealthKitManager {
-    func trend(for metric: HealthMetric, period: TrendPeriod, at now: Date) async -> QueryResult<MetricTrend> {
+    func trend(for metric: HealthMetric, period: TrendPeriod, at now: Date, precedingDays: Int = 0,
+               calendar: Calendar = .current) async -> QueryResult<MetricTrend> {
         await result {
-            let calendar = Calendar.current
-            let today = calendar.startOfDay(for: now)
-            let days = (0..<period.rawValue).reversed().compactMap { offset in
-                calendar.date(byAdding: .day, value: -offset, to: today)
-            }
-            guard let first = days.first,
-                  let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) else { return nil }
+            try Task.checkCancellation()
+            let days = period.dates(endingAt: now, calendar: calendar, precedingDays: precedingDays)
+            guard let first = days.first, first <= now,
+                  let tomorrow = calendar.dateInterval(of: .day, for: now)?.end, first < tomorrow else { return nil }
             let interval = DateInterval(start: first, end: now)
             let aggregation: MetricTrend.Aggregation
             let label: String
@@ -18,12 +16,10 @@ extension HealthKitManager {
 
             switch metric.source {
             case .quantity(let type, let unit):
-                let configuration = trendConfiguration(for: type)
+                let configuration = QuantityStatistics(type: type, trend: true)
                 aggregation = configuration.aggregation
-                label = unit.rawValue
-                guard let collection = try await dailyStatistics(
-                    for: type, in: interval, options: configuration.options
-                ) else { return nil }
+                label = unit.displayName
+                let collection = try await dailyStatistics(for: type, in: interval, configuration: configuration)
                 points = try quantityPoints(from: collection, days: days, unit: unit, aggregation: aggregation)
             case .electrocardiogram:
                 aggregation = .count
@@ -44,25 +40,13 @@ extension HealthKitManager {
         }
     }
 
-    private func trendConfiguration(
-        for type: HKQuantityType
-    ) -> (aggregation: MetricTrend.Aggregation, options: HKStatisticsOptions) {
-        if type.aggregationStyle == .cumulative { return (.sum, .cumulativeSum) }
-        let heartMetrics: [HKQuantityTypeIdentifier] = [
-            .heartRate, .heartRateVariabilitySDNN, .restingHeartRate, .walkingHeartRateAverage
-        ]
-        if heartMetrics.contains(where: { $0.rawValue == type.identifier }) {
-            return (.averageAndRange, [.discreteAverage, .discreteMin, .discreteMax])
-        }
-        return (.average, .discreteAverage)
-    }
-
     private func quantityPoints(
         from collection: HKStatisticsCollection, days: [Date], unit: MetricUnit,
         aggregation: MetricTrend.Aggregation
     ) throws -> [MetricTrend.Point] {
-        func converted(_ quantity: HKQuantity) throws -> Double {
-            unit.displayValue(try numericValue(quantity, in: unit))
+        func converted(_ quantity: HKQuantity) throws -> Double? {
+            let value = unit.displayValue(try numericValue(quantity, in: unit))
+            return value.isFinite ? value : nil
         }
 
         var series = 0
@@ -70,7 +54,7 @@ extension HealthKitManager {
         for day in days {
             let stats = collection.statistics(for: day)
             let quantity = aggregation == .sum ? stats?.sumQuantity() : stats?.averageQuantity()
-            guard let quantity else {
+            guard let quantity, let value = try converted(quantity) else {
                 series += 1
                 continue
             }
@@ -78,8 +62,8 @@ extension HealthKitManager {
             let minimum = includeRange ? stats?.minimumQuantity() : nil
             let maximum = includeRange ? stats?.maximumQuantity() : nil
             points.append(MetricTrend.Point(
-                day: day, value: try converted(quantity),
-                minimum: try minimum.map(converted), maximum: try maximum.map(converted), series: series
+                day: day, value: value,
+                minimum: try minimum.flatMap(converted), maximum: try maximum.flatMap(converted), series: series
             ))
         }
         return points

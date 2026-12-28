@@ -3,7 +3,6 @@ import SwiftUI
 
 @MainActor
 struct MetricDetailView: View {
-    @Environment(HomeModel.self) private var home
     let metric: HealthMetric
     let manager: HealthKitManager
     @State private var period: TrendPeriod
@@ -26,7 +25,6 @@ struct MetricDetailView: View {
                 Section("每日趋势") { trendContent }
             }
         }
-        .id(home.revisions[metric.id, default: 0])
     }
 
     @ViewBuilder
@@ -39,21 +37,22 @@ struct MetricDetailView: View {
         .pickerStyle(.segmented)
 
         MetricTrendPanel(metric: metric, manager: manager, period: period)
-            .id(period)
     }
 }
 
 @MainActor
 struct MetricTrendPanel: View {
+    @Environment(HomeModel.self) private var home
     let metric: HealthMetric
     let manager: HealthKitManager
     let period: TrendPeriod
-    @State private var trend: QueryResult<MetricTrend>?
+    @State private var trend: DetailResponse<MetricTrend>?
     @State private var attempt = 0
 
     var body: some View {
+        let request = "\(home.revision(for: metric)):\(period.rawValue):\(attempt)"
         VStack(alignment: .leading) {
-            switch trend {
+            switch trend?.visible(for: request) {
             case .none:
                 ProgressView("正在读取趋势…")
             case .some(.empty):
@@ -65,12 +64,11 @@ struct MetricTrendPanel: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: attempt) {
-            if case .some(.value(_)) = trend { return }
+        .task(id: request) {
             trend = nil
             let response = await manager.trend(for: metric, period: period, at: Date())
             guard !Task.isCancelled else { return }
-            trend = response
+            trend = DetailResponse(request: request, result: response)
         }
     }
 }

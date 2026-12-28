@@ -1,0 +1,164 @@
+import SwiftUI
+import UIKit
+
+enum HealthStyle {
+    static let canvas = adaptive(0xF0F6F4, dark: 0x101B1C)
+    static let surface = adaptive(0xFFFFFF, dark: 0x1C2A2C)
+    static let ink = adaptive(0x173735, dark: 0xEFFAF7)
+    static let muted = adaptive(0x536D6A, dark: 0xB4CDCA)
+    static let track = adaptive(0xE7EFED, dark: 0x354849)
+    static let teal = adaptive(0x006F62, dark: 0x52DCC7)
+    static let purple = adaptive(0x7151BD, dark: 0xB99AFB)
+    static let indigo = adaptive(0x504EBB, dark: 0xACABFF)
+    static let blue = adaptive(0x2463B9, dark: 0x75B7FF)
+    static let rose = adaptive(0xB92E50, dark: 0xFF839C)
+    static let amber = adaptive(0x9C5108, dark: 0xFFC15D)
+    static let green = adaptive(0x2F742E, dark: 0x98D978)
+    static let aqua = adaptive(0x077080, dark: 0x59D2E8)
+    static let mint = Color(red: 0.77, green: 1, blue: 0.89)
+
+    private static func adaptive(_ light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
+                           green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        })
+    }
+}
+
+struct HealthCard<Content: View>: View {
+    let inset: CGFloat
+    private let content: Content
+
+    init(inset: CGFloat = 19, @ViewBuilder content: () -> Content) {
+        self.inset = inset
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(inset)
+            .background(HealthStyle.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .shadow(color: .black.opacity(0.045), radius: 12, y: 5)
+    }
+}
+
+struct IconBadge: View {
+    let symbol: String
+    let color: Color
+    var size: CGFloat = 36
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .background(color.opacity(0.12), in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
+struct CardHeading: View {
+    let title: String
+    let symbol: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 10) {
+            IconBadge(symbol: symbol, color: color)
+            Text(title).font(.headline.bold()).foregroundStyle(HealthStyle.ink)
+        }
+    }
+}
+
+struct ReadingLine: View {
+    let value: String
+    let unit: String
+    var font: Font = .system(.title, design: .rounded, weight: .bold)
+    var unitFont: Font = .caption
+    var unitColor: Color = HealthStyle.muted
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) { labels }.fixedSize()
+            VStack(alignment: .leading, spacing: 3) { labels }
+        }
+        .monospacedDigit().accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var labels: some View {
+        Text(value).font(font).minimumScaleFactor(0.55).fixedSize(horizontal: false, vertical: true)
+        if !unit.isEmpty { Text(unit).font(unitFont).foregroundStyle(unitColor) }
+    }
+}
+
+struct StatusBadge: View {
+    let title: String
+    let color: Color
+
+    var body: some View {
+        Text(title).font(.caption.bold()).foregroundStyle(color)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(color.opacity(0.12), in: Capsule())
+    }
+}
+
+struct ProgressRing: View {
+    let fraction: Double?
+    let color: Color
+    var width: CGFloat = 6
+    var track: Color? = nil
+    var endColor: Color? = nil
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(track ?? color.opacity(0.14), lineWidth: width)
+            if let fraction, fraction.isFinite, fraction > 0 {
+                Circle()
+                    .trim(from: 0, to: CGFloat(min(1, fraction)))
+                    .stroke(AngularGradient(colors: [color, endColor ?? color], center: .center),
+                            style: StrokeStyle(lineWidth: width, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+        }
+        .padding(width / 2)
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityHidden(true)
+    }
+}
+
+struct ProgressTrack: View {
+    let fraction: Double?
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(HealthStyle.track)
+                if let fraction, fraction.isFinite, fraction > 0 {
+                    Capsule().fill(color.gradient)
+                        .frame(width: geometry.size.width * CGFloat(min(1, fraction)))
+                }
+            }
+        }
+        .frame(height: 8)
+        .accessibilityHidden(true)
+    }
+}
+
+struct SignalBars: View {
+    let filled: Int?
+    let color: Color
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 4) {
+            ForEach(1...5, id: \.self) { index in
+                Capsule().fill(index <= (filled ?? 0) ? color : HealthStyle.track)
+                    .frame(width: 7, height: CGFloat(6 + index * 5))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}

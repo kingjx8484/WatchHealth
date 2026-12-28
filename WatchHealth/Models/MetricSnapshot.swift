@@ -6,7 +6,6 @@ enum MetricValue: Sendable {
     case sleepStage(HKCategoryValueSleepAnalysis, duration: TimeInterval)
     case sleepDuration(TimeInterval)
     case electrocardiogram(HKElectrocardiogram)
-    case cachedECG(HKElectrocardiogram.Classification)
     case recordingCount(Int)
 }
 
@@ -21,9 +20,20 @@ enum QueryResult<Value: Sendable>: Sendable {
     case value(Value)
     case empty
     case failed
+
+    var hasValue: Bool {
+        if case .value = self { return true }
+        return false
+    }
 }
 
 struct MetricSnapshot: Sendable {
     let latest: QueryResult<MetricSample>
     let today: QueryResult<MetricValue>
+
+    var hasReadableData: Bool { latest.hasValue || today.hasValue }
+
+    func lostReadings(since previous: MetricSnapshot) -> Bool {
+        (previous.latest.hasValue && !latest.hasValue) || (previous.today.hasValue && !today.hasValue)
+    }
 }

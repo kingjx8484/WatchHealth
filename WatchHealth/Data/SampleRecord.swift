@@ -21,7 +21,7 @@ enum SampleRange: String, CaseIterable, Sendable {
 
     func start(at now: Date, calendar: Calendar = .current) -> Date? {
         guard self != .all else { return nil }
-        let today = calendar.startOfDay(for: now)
-        return calendar.date(byAdding: .day, value: self == .week ? -6 : -29, to: today) ?? today
+        let period: TrendPeriod = self == .week ? .week : .month
+        return period.dates(endingAt: now, calendar: calendar).first ?? now
     }
 }

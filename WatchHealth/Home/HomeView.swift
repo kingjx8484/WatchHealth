@@ -1,119 +1,85 @@
+import Foundation
 import SwiftUI
 
 @MainActor
 struct HomeView: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(HomeModel.self) private var model
+    @AppStorage("WatchHealth.baselineDismissed") private var baselineDismissed = false
+
+    var body: some View {
+        let cards = TodayCards(readings: model.readings, day: DashboardDay(at: Date()), access: model.access,
+                               refreshing: model.isRefreshing, counts: model.log.counts,
+                               goals: model.goals.values)
+        DashboardPage(tab: .today) {
+            RecoveryHeader(date: model.log.date, cards: cards)
+        } content: {
+            if model.needsAccessGuide {
+                HealthAccessPanel()
+            }
+            if let message = model.syncMessage {
+                Label(message, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(HealthStyle.muted)
+            }
+            if cards.showsBaseline(dismissed: baselineDismissed) {
+                BaselineCard(days: cards.report.baselineDays, message: cards.baselineMessage) { baselineDismissed = true }
+            }
+            DailyStateCard(state: cards.state, message: cards.stateMessage)
+            HabitsCard(habits: cards.habits, note: cards.habitNote)
+            ActivityCard(rings: cards.rings, note: cards.activityNote)
+            BreathingCard(log: model.log)
+            WaterCard(log: model.log, goals: model.goals.values)
+            MetricGrid(cards: cards)
+        }
+        .foregroundStyle(HealthStyle.ink)
+        .refreshable { await model.refresh() }
+        .task { await model.refreshIfDayChanged() }
+    }
+}
+
+@MainActor
+private struct MetricGrid: View {
+    @Environment(HomeModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let cards: TodayCards
 
     private var columns: [GridItem] {
-        if dynamicTypeSize.isAccessibilitySize { return [GridItem(.flexible())] }
-        return [GridItem(.adaptive(minimum: 152), spacing: 12, alignment: .top)]
+        Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: typeSize >= .xxLarge ? 1 : 2)
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    AuthorizationCard(
-                        access: model.access,
-                        readableCount: model.readableCount,
-                        isRefreshing: model.isRefreshing
-                    ) {
-                        Task { await model.refresh(requestAccess: model.access == .needsRequest) }
-                    }
-
-                    if let manager = model.manager, model.access == .requested || model.access == .needsRequest {
-                        if model.access == .requested {
-                            if let message = model.syncMessage {
-                                Text(message).font(.footnote).foregroundStyle(.secondary)
-                            } else if model.isRefreshing && !model.snapshots.isEmpty {
-                                Text("正在同步，部分指标暂时显示本机缓存。")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                            shortcuts(manager: manager)
-                        }
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("最新记录").font(.headline)
-                            Spacer()
-                            Text("今日汇总从零点起算").font(.caption).foregroundStyle(.secondary)
-                        }
-                        metricGrid(manager: manager)
-                    }
-                }
-                .padding()
-            }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("健康概览")
-            .toolbar {
-                if let manager = model.manager, model.access == .requested {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        NavigationLink {
-                            ExportView(manager: manager)
-                        } label: {
-                            Label("导出数据", systemImage: "square.and.arrow.up")
-                        }
-                    }
-                }
-            }
-            .refreshable { await model.refresh() }
-            .onChange(of: scenePhase, initial: true) { _, phase in
-                if phase == .active {
-                    Task { await model.refresh() }
-                }
-            }
-        }
-    }
-
-    private func metricGrid(manager: HealthKitManager) -> some View {
-        LazyVGrid(columns: columns, spacing: 12) {
-            ForEach(HealthMetric.all) { metric in
-                NavigationLink {
-                    if case .sleep = metric.source {
-                        SleepDetailView(metric: metric, manager: manager)
-                    } else {
-                        MetricDetailView(metric: metric, manager: manager)
-                    }
-                } label: {
-                    MetricCard(
-                        metric: metric,
-                        snapshot: model.access == .requested ? model.snapshots[metric.id] : nil,
-                        needsAccess: model.access == .needsRequest
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(model.access != .requested)
-            }
-        }
-    }
-
-    private func shortcuts(manager: HealthKitManager) -> some View {
-        let size: GridItem.Size = dynamicTypeSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: 90)
-        return LazyVGrid(columns: [GridItem(size, spacing: 10)], spacing: 10) {
-            NavigationLink {
-                MetricDetailView(metric: .ecg, manager: manager)
-            } label: {
-                shortcut(HealthMetric.ecg.title, symbol: HealthMetric.ecg.symbol)
-            }
-            ForEach(MetricGroup.allCases, id: \.self) { group in
-                NavigationLink {
-                    MetricGroupView(group: group, model: model)
-                } label: {
-                    shortcut(group.rawValue, symbol: group.symbol)
-                }
-            }
+        VStack(alignment: .leading, spacing: 12) {
+            heading("身体指标", note: "最新采样 · 近 7 天趋势")
+            grid(HealthMetric.bodyMetrics, bodyCards: true)
+            heading("更多记录", note: "今日汇总自零点起算").padding(.top, 10)
+            grid(HealthMetric.otherMetrics, bodyCards: false)
         }
         .buttonStyle(.plain)
     }
 
-    private func shortcut(_ title: String, symbol: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: symbol).font(.title3).foregroundStyle(.teal).accessibilityHidden(true)
-            Text(title).font(.subheadline.weight(.semibold))
+    private func heading(_ title: String, note: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Text(note).font(.caption).foregroundStyle(HealthStyle.muted)
         }
-        .frame(maxWidth: .infinity, minHeight: 76)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-        .contentShape(Rectangle())
+        .padding(.horizontal, 3)
+    }
+
+    private func grid(_ metrics: [HealthMetric], bodyCards: Bool) -> some View {
+        LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(metrics) { metric in
+                NavigationLink(value: DashboardRoute(metric: metric)) {
+                    let snapshot = cards.readings.snapshots[metric.id]
+                    let placeholder = cards.metricPlaceholder(for: metric)
+                    if bodyCards {
+                        BodyMetricCard(metric: metric, snapshot: snapshot, history: cards.readings.dashboard?.history[metric.id],
+                                       placeholder: placeholder, canOpen: cards.access == .requested)
+                    } else {
+                        MetricCard(metric: metric, snapshot: snapshot, needsAccess: cards.access != .requested,
+                                   placeholder: placeholder)
+                    }
+                }
+                .disabled(model.manager == nil || model.access != .requested)
+            }
+        }
     }
 }

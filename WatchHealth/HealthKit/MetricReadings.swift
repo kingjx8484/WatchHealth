@@ -16,7 +16,7 @@ extension HealthKitManager {
     }
 
     func recentSamples(for metric: HealthMetric, before date: Date, limit: Int) async throws -> [MetricSample] {
-        let predicate = HKQuery.predicateForSamples(withStart: nil, end: date, options: .strictEndDate)
+        let predicate = Self.recordPredicate(since: nil, through: date)
         let matches = try await samples(of: metric.sampleType, matching: predicate, limit: limit)
         return try matches.compactMap { sample in
             try record(sample, for: metric)?.metricSample(for: metric, recording: sample as? HKElectrocardiogram)
@@ -50,8 +50,8 @@ extension HealthKitManager {
         case .sleep:
             let predicate = HKQuery.predicateForSamples(withStart: interval.start, end: interval.end)
             let stages = try await samples(of: metric.sampleType, matching: predicate)
-            let duration = SleepSummary(samples: stages, within: interval).asleepDuration
-            return duration > 0 ? .sleepDuration(duration) : nil
+            let summary = SleepSummary(samples: stages, within: interval)
+            return summary.recordedSleepDuration.map(MetricValue.sleepDuration)
         case .electrocardiogram:
             let predicate = HKQuery.predicateForSamples(
                 withStart: interval.start, end: interval.end, options: .strictStartDate

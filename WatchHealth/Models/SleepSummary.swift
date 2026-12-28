@@ -13,13 +13,31 @@ struct SleepSummary: Identifiable, Sendable {
 
     static let stages: [HKCategoryValueSleepAnalysis] = [.awake, .asleepREM, .asleepCore, .asleepDeep]
 
+    static func windows(at now: Date, count: Int, calendar: Calendar) -> [DateInterval] {
+        guard now.timeIntervalSinceReferenceDate.isFinite, count > 0 else { return [] }
+        var wakeDay = calendar.startOfDay(for: now)
+        var windows: [DateInterval] = []
+        for _ in 0..<count {
+            let previousDay = calendar.startOfDay(for: wakeDay.addingTimeInterval(-1))
+            guard previousDay < wakeDay,
+                  let evening = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: previousDay),
+                  let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: wakeDay),
+                  evening < min(noon, now) else { return [] }
+            windows.append(DateInterval(start: evening, end: min(noon, now)))
+            wakeDay = previousDay
+        }
+        return windows
+    }
+
     let endDate: Date
     let segments: [Segment]
+    let hasUnstagedSleep: Bool
 
     var id: Date { endDate }
     var asleepDuration: TimeInterval {
         duration(for: .asleepCore) + duration(for: .asleepDeep) + duration(for: .asleepREM)
     }
+    var recordedSleepDuration: TimeInterval? { DashboardMath.positive(asleepDuration) }
     var totalDuration: TimeInterval { asleepDuration + duration(for: .awake) }
 
     func duration(for stage: HKCategoryValueSleepAnalysis) -> TimeInterval {
@@ -29,28 +47,47 @@ struct SleepSummary: Identifiable, Sendable {
     }
 
     init(samples: [HKSample], within interval: DateInterval) {
-        let stages = samples.compactMap { sample -> Segment? in
+        self.init(segments: Self.segments(from: samples), within: interval)
+    }
+
+    static func segments(from samples: [HKSample]) -> [Segment] {
+        samples.compactMap { sample -> Segment? in
             guard let category = sample as? HKCategorySample,
                   let stage = HKCategoryValueSleepAnalysis(rawValue: category.value) else { return nil }
             return Segment(stage: stage, start: sample.startDate, end: sample.endDate)
         }
-        self.init(segments: stages, within: interval)
     }
 
-    init(segments: [Segment], within interval: DateInterval) {
+    init(segments: [Segment], within interval: DateInterval, forNap: Bool = false) {
         endDate = interval.end
-        let candidates = segments.compactMap { segment -> Segment? in
-            guard Self.stages.contains(segment.stage) else { return nil }
-            let start = max(segment.start, interval.start)
-            let end = min(segment.end, interval.end)
-            guard start < end else { return nil }
-            return Segment(stage: segment.stage, start: start, end: end)
+        guard interval.duration.isFinite, interval.duration > 0,
+              interval.start.timeIntervalSinceReferenceDate.isFinite, interval.end.timeIntervalSinceReferenceDate.isFinite else {
+            hasUnstagedSleep = false
+            self.segments = []
+            return
         }
-        self.segments = Self.mergeOverlaps(candidates)
+        let overlapping = segments.filter { segment in
+            segment.start.timeIntervalSinceReferenceDate.isFinite && segment.end.timeIntervalSinceReferenceDate.isFinite
+                && segment.duration.isFinite && segment.start < segment.end
+                && segment.start < interval.end && segment.end > interval.start
+        }
+        hasUnstagedSleep = overlapping.contains { $0.stage == .asleepUnspecified }
+        let merged = Self.mergeOverlaps(overlapping.filter { Self.stages.contains($0.stage) }, within: interval)
+        if forNap {
+            self.segments = merged.indices.compactMap { index in
+                let segment = merged[index]
+                guard segment.stage == .awake else { return segment }
+                guard index > 0, index + 1 < merged.count,
+                      merged[index - 1].end == segment.start, segment.end == merged[index + 1].start else { return nil }
+                return segment
+            }
+        } else {
+            self.segments = merged
+        }
     }
 
-    private static func mergeOverlaps(_ candidates: [Segment]) -> [Segment] {
-        let prioritized = candidates.sorted { first, second in
+    private static func mergeOverlaps(_ candidates: [Segment], within interval: DateInterval) -> [Segment] {
+        func preferred(_ first: Segment, _ second: Segment) -> Bool {
             if first.stage != second.stage {
                 if first.stage == .awake { return true }
                 if second.stage == .awake { return false }
@@ -58,16 +95,22 @@ struct SleepSummary: Identifiable, Sendable {
             if first.duration != second.duration { return first.duration < second.duration }
             return first.stage.rawValue < second.stage.rawValue
         }
-        let boundaries = Set(candidates.flatMap { [$0.start, $0.end] }).sorted()
+        let sorted = candidates.sorted { $0.start < $1.start }
+        let boundaries = Set(candidates.flatMap { [max($0.start, interval.start), min($0.end, interval.end)] }).sorted()
+        var index = 0
+        var active: [Segment] = []
         var merged: [Segment] = []
         for (start, end) in zip(boundaries, boundaries.dropFirst()) {
-            guard let active = prioritized.first(where: { $0.start <= start && $0.end >= end }) else {
-                continue
+            active.removeAll { $0.end <= start }
+            while index < sorted.count, sorted[index].start <= start {
+                active.append(sorted[index])
+                index += 1
             }
-            if let last = merged.last, last.stage == active.stage, last.end == start {
+            guard let winner = active.min(by: preferred) else { continue }
+            if let last = merged.last, last.stage == winner.stage, last.end == start {
                 merged[merged.count - 1].end = end
             } else {
-                merged.append(Segment(stage: active.stage, start: start, end: end))
+                merged.append(Segment(stage: winner.stage, start: start, end: end))
             }
         }
         return merged

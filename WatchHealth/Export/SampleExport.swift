@@ -14,6 +14,45 @@ enum ExportError: Error {
     case empty, stalled
 }
 
+struct ExportPages {
+    private var files: [URL] = []
+    private var lastPage: [SampleRecord] = []
+    private var deleted: Set<UUID> = []
+    private var latestPage: [UUID: Int] = [:]
+
+    mutating func append(_ records: [SampleRecord], deletions: Set<UUID>) throws {
+        try Task.checkCancellation()
+        deleted.formUnion(deletions)
+        guard !records.isEmpty else { return }
+        if !lastPage.isEmpty {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let data = try JSONEncoder().encode(lastPage)
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            files.append(url)
+        }
+        for record in records { latestPage[record.id] = files.count }
+        lastPage = records
+    }
+
+    func forEachPage(_ write: ([SampleRecord]) throws -> Void) throws {
+        for index in 0...files.count {
+            try Task.checkCancellation()
+            let records: [SampleRecord]
+            if index == files.count {
+                records = lastPage
+            } else {
+                records = try JSONDecoder().decode([SampleRecord].self, from: Data(contentsOf: files[index]))
+            }
+            let retained = records.filter { latestPage[$0.id] == index && !deleted.contains($0.id) }
+            if !retained.isEmpty { try write(retained) }
+        }
+    }
+
+    func removeFiles() {
+        for url in files { try? FileManager.default.removeItem(at: url) }
+    }
+}
+
 extension HealthKitManager {
     func export(metrics: [HealthMetric], range: SampleRange, format: ExportFormat) async throws -> ExportFile {
         let now = Date()
@@ -28,6 +67,8 @@ extension HealthKitManager {
             try file.write(contentsOf: encoder.header)
             var count = 0
             for metric in metrics {
+                var pages = ExportPages()
+                defer { pages.removeFiles() }
                 var cursor: HKQueryAnchor?
                 while true {
                     try Task.checkCancellation()
@@ -37,14 +78,20 @@ extension HealthKitManager {
                     } catch let error as HKError where error.code == .errorNoData {
                         break
                     }
+                    try Task.checkCancellation()
                     guard page.received > 0 else { break }
                     guard page.anchor != cursor else { throw ExportError.stalled }
                     cursor = page.anchor
                     let records = SampleProcessing.merge(
-                        [], additions: page.additions, deleted: page.deleted, since: start ?? .distantPast
+                        [], additions: page.additions, deleted: page.deleted, since: start ?? .distantPast, before: now
                     )
+                    try pages.append(records, deletions: page.deleted)
+                }
+                try pages.forEachPage { records in
                     let rows = records.map { $0.exportRow(for: metric) }
-                    try file.write(contentsOf: encoder.encode(rows, afterPrevious: count > 0))
+                    let data = try encoder.encode(rows, afterPrevious: count > 0)
+                    try Task.checkCancellation()
+                    try file.write(contentsOf: data)
                     count += rows.count
                 }
             }
@@ -52,6 +99,7 @@ extension HealthKitManager {
             guard count > 0 else { throw ExportError.empty }
             try file.write(contentsOf: encoder.footer)
             try file.synchronize()
+            try Task.checkCancellation()
             return ExportFile(url: url, count: count)
         } catch {
             try? FileManager.default.removeItem(at: url)

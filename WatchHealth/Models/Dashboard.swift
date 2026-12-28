@@ -1,0 +1,168 @@
+import Foundation
+import HealthKit
+
+struct DashboardDay: Equatable, Sendable {
+    let start: Date
+    let timeZone: TimeZone
+
+    init(at date: Date, calendar: Calendar = .current) {
+        start = calendar.startOfDay(for: date)
+        timeZone = calendar.timeZone
+    }
+}
+
+struct ReportRequest: Equatable, Sendable {
+    let calendar: Calendar
+    let today: Date
+    let revision: Int
+
+    init?(at now: Date, calendar: Calendar, loadedDay: DashboardDay?, access: HealthAccess, active: Bool, revision: Int) {
+        guard active, access == .requested, let loadedDay, loadedDay == DashboardDay(at: now, calendar: calendar) else { return nil }
+        self.calendar = calendar
+        today = loadedDay.start
+        self.revision = revision
+    }
+}
+
+struct MetricHistory: Sendable {
+    let week: [Double?]
+    let baseline: Double?
+    var hasWeekData: Bool { week.contains { $0 != nil } }
+
+    init(points: [MetricTrend.Point], at now: Date, calendar: Calendar, positiveOnly: Bool = false) {
+        let today = calendar.startOfDay(for: now)
+        var daily: [Date: [Double]] = [:]
+        for point in points {
+            guard point.day.timeIntervalSinceReferenceDate.isFinite, point.day <= now,
+                  point.value.isFinite, !positiveOnly || point.value > 0 else { continue }
+            daily[calendar.startOfDay(for: point.day), default: []].append(point.value)
+        }
+        let history: [Double?] = (0...RecoveryReport.historyDays).map { offset in
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: today),
+                  let values = daily[calendar.startOfDay(for: day)] else { return nil }
+            return Self.mean(values)
+        }
+        week = Array(history.prefix(7).reversed())
+        baseline = DashboardMath.median(history.dropFirst().compactMap { $0 })
+    }
+
+    static func mean(_ values: [Double]) -> Double? {
+        guard let first = values.first else { return nil }
+        guard values.count > 1 else { return first }
+        let sum = values.reduce(0, +)
+        if sum.isFinite { return sum / Double(values.count) }
+        let scale = values.reduce(0.0) { max($0, abs($1)) }
+        let average = values.reduce(0.0) { $0 + $1 / scale } / Double(values.count)
+        return min(1, max(-1, average)) * scale
+    }
+}
+
+enum OxygenUptakeBand: Int, CaseIterable {
+    case low, medium, good, excellent
+
+    init?(value: Double?) {
+        guard let value = DashboardMath.positive(value) else { return nil }
+        switch value {
+        case 50...: self = .excellent
+        case 40...: self = .good
+        case 30...: self = .medium
+        default: self = .low
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .low: return "偏低"
+        case .medium: return "中等"
+        case .good: return "良好"
+        case .excellent: return "优秀"
+        }
+    }
+}
+
+struct GoalProgress: Sendable {
+    let value: Double?
+    let goal: Double
+
+    init(_ value: Double?, goal: Double) {
+        self.value = DashboardMath.nonnegative(value)
+        self.goal = goal
+    }
+
+    var fraction: Double? {
+        guard let value, goal.isFinite, goal > 0 else { return nil }
+        return DashboardMath.fraction(value, of: goal)
+    }
+
+    var achieved: Bool {
+        guard let value, goal.isFinite, goal > 0 else { return false }
+        return value >= goal
+    }
+}
+
+struct HabitGoals: Sendable {
+    var sleepHours = 7.0
+    var steps = 8000.0
+    var daylightMinutes = 30.0
+    var exerciseMinutes = 30.0
+    var breathingMinutes = 1.0
+}
+
+struct DailyHabits: Sendable {
+    let sleep: GoalProgress
+    let steps: GoalProgress
+    let daylight: GoalProgress
+    let exercise: GoalProgress
+    let breathing: GoalProgress
+
+    init(sleepSeconds: Double?, steps: Double?, daylight: Double?, exercise: Double?,
+         breaths: Int, goals: HabitGoals = HabitGoals()) {
+        sleep = GoalProgress(sleepSeconds.map { $0 / 3600 }, goal: goals.sleepHours)
+        self.steps = GoalProgress(steps, goal: goals.steps)
+        self.daylight = GoalProgress(daylight, goal: goals.daylightMinutes)
+        self.exercise = GoalProgress(exercise, goal: goals.exerciseMinutes)
+        breathing = GoalProgress(Double(breaths), goal: goals.breathingMinutes)
+    }
+
+    var completed: Int { [sleep, steps, daylight, exercise, breathing].filter(\.achieved).count }
+}
+
+struct ActivityReadings: Sendable {
+    var calories: Double?
+    var minutes: Double?
+    var hours: Double?
+    var calorieGoal: Double?
+    var minuteGoal: Double?
+    var hourGoal: Double?
+
+    static func stoodHours(_ samples: [(date: Date, stood: Bool)], calendar: Calendar) -> Double? {
+        guard !samples.isEmpty else { return nil }
+        let hours = samples.filter { $0.stood }.compactMap { calendar.dateInterval(of: .hour, for: $0.date)?.start }
+        return Double(Set(hours).count)
+    }
+
+    func rings(energy: Double?, exercise: Double?) -> ActivityRings {
+        ActivityRings(
+            energy: GoalProgress(DashboardMath.nonnegative(calories) ?? energy, goal: DashboardMath.positive(calorieGoal) ?? 500),
+            exercise: GoalProgress(DashboardMath.nonnegative(minutes) ?? exercise, goal: DashboardMath.positive(minuteGoal) ?? 30),
+            stand: GoalProgress(hours, goal: DashboardMath.positive(hourGoal) ?? 12)
+        )
+    }
+}
+
+struct ActivityRings: Sendable {
+    let energy: GoalProgress
+    let exercise: GoalProgress
+    let stand: GoalProgress
+}
+
+struct Dashboard: Sendable {
+    var recovery = RecoveryReport()
+    var history: [String: MetricHistory] = [:]
+    var activity = ActivityReadings()
+
+    func state(restingRate: Double?) -> DailyState? {
+        DailyState(hrvChange: recovery.hrvChange, restingRate: restingRate,
+                   baseline: history[HKQuantityTypeIdentifier.restingHeartRate.rawValue]?.baseline)
+    }
+}

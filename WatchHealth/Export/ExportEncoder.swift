@@ -51,6 +51,7 @@ struct ExportEncoder {
         var data = Data()
         let encoder = JSONEncoder()
         for row in rows {
+            try Task.checkCancellation()
             switch format {
             case .json:
                 if afterPrevious || !data.isEmpty { data.append(0x2C) }

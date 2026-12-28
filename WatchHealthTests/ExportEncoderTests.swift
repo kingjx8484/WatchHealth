@@ -60,4 +60,53 @@ final class ExportEncoderTests: XCTestCase {
         let invalid = row(device: "测试", value: .number(.nan))
         XCTAssertThrowsError(try encoder.encode([invalid], afterPrevious: false))
     }
+
+    func testRepeatedIdentifiersUseLastPageAndDeletionsWinAcrossAllPages() throws {
+        let date = Date(timeIntervalSince1970: 0)
+        func record(_ id: UUID, _ value: Double) -> SampleRecord {
+            SampleRecord(id: id, startDate: date, endDate: date, value: .quantity(value), deviceName: "手表")
+        }
+        let duplicate = UUID()
+        let removed = UUID()
+        let unique = UUID()
+        var pages = ExportPages()
+        defer { pages.removeFiles() }
+        try pages.append([record(duplicate, 1), record(removed, 2)], deletions: [])
+        try pages.append([], deletions: [removed])
+        try pages.append([record(unique, 3)], deletions: [])
+        try pages.append([record(duplicate, 4), record(removed, 5)], deletions: [])
+        var exported: [SampleRecord] = []
+        try pages.forEachPage { exported.append(contentsOf: $0) }
+        XCTAssertEqual(exported.map(\.id), [unique, duplicate])
+        guard case .quantity(let value) = try XCTUnwrap(exported.last).value else { return XCTFail("应为数值采样") }
+        XCTAssertEqual(value, 4)
+    }
+
+    func testLateDeletionsFilterEarlierPagesWithoutChangingEncodedRows() throws {
+        let start = Date(timeIntervalSince1970: 0)
+        let moment = Date(timeIntervalSince1970: 1.25)
+        func sample(_ name: String) -> SampleRecord {
+            SampleRecord(id: UUID(), startDate: start, endDate: moment, value: .quantity(0.985), deviceName: name)
+        }
+        let removed = sample("已删除")
+        let kept = sample("手表, 甲")
+        let last = sample("设备\n乙")
+        var pages = ExportPages()
+        defer { pages.removeFiles() }
+        try pages.append([removed], deletions: [])
+        try pages.append([kept], deletions: [])
+        try pages.append([last], deletions: [])
+        try pages.append([], deletions: [removed.id])
+
+        var records: [SampleRecord] = []
+        try pages.forEachPage { records.append(contentsOf: $0) }
+        XCTAssertEqual(records.map(\.id), [kept.id, last.id])
+        XCTAssertEqual(records.map(\.startDate), [start, start])
+        XCTAssertEqual(records.map(\.endDate), [moment, moment])
+        let encoder = ExportEncoder(format: .csv)
+        let rows = records.map { ExportRow(record: $0, metric: "血氧", value: .number(98.5), unit: "%") }
+        let data = try encoder.encode(rows, afterPrevious: false)
+        XCTAssertEqual(data, try encoder.encode([row(device: kept.deviceName), row(device: last.deviceName)],
+                                                afterPrevious: false))
+    }
 }

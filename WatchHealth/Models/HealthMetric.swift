@@ -21,26 +21,29 @@ struct HealthMetric: Identifiable, Sendable {
         }
     }
 
-    private static let vitalSigns: [HealthMetric] = [
-        .quantity(.heartRate, "心率", "heart.fill", .perMinute),
+    static let sleep = HealthMetric(title: "睡眠分析", symbol: "bed.double.fill", source: .sleep)
+
+    static let bodyMetrics: [HealthMetric] = [
         .quantity(.heartRateVariabilitySDNN, "心率变异性（SDNN）", "waveform.path.ecg", .milliseconds),
-        .quantity(.oxygenSaturation, "血氧饱和度", "drop.fill", .percent),
+        .quantity(.heartRate, "心率", "heart.fill", .perMinute),
+        .quantity(.restingHeartRate, "静息心率", "heart.fill", .perMinute),
         .quantity(.respiratoryRate, "呼吸频率", "lungs.fill", .perMinute),
+        .quantity(.oxygenSaturation, "血氧饱和度", "drop.fill", .percent),
         .quantity(.appleSleepingWristTemperature, "睡眠腕温", "thermometer.medium", .celsius),
-        .init(title: "睡眠分析", symbol: "bed.double.fill", source: .sleep)
+        .quantity(.walkingHeartRateAverage, "步行平均心率", "figure.walk", .perMinute),
+        .quantity(.heartRateRecoveryOneMinute, "1 分钟心率恢复", "heart.circle.fill",
+                  HKQuantityType(.heartRateRecoveryOneMinute).is(compatibleWith: .count()) ? .heartRateDrop : .perMinute),
+        .quantity(.vo2Max, "最大摄氧量", "figure.run", .oxygenUptake),
+        .quantity(.bodyMass, "体重", "scalemass.fill", .kilograms)
     ]
 
     static let activity: [HealthMetric] = [
         .quantity(.stepCount, "步数", "figure.walk", .steps),
         .quantity(.distanceWalkingRunning, "步行和跑步距离", "map.fill", .meters),
         .quantity(.flightsClimbed, "爬楼层数", "stairs", .floors),
-        .quantity(.activeEnergyBurned, "活动能量", "flame.fill", .kilocalories)
-    ]
-
-    private static let fitness: [HealthMetric] = [
-        .quantity(.restingHeartRate, "静息心率", "heart.fill", .perMinute),
-        .quantity(.walkingHeartRateAverage, "步行平均心率", "heart.fill", .perMinute),
-        .quantity(.vo2Max, "最大摄氧量", "figure.run", .oxygenUptake)
+        .quantity(.activeEnergyBurned, "活动能量", "flame.fill", .kilocalories),
+        .quantity(.timeInDaylight, "日光照射时间", "sun.max.fill", .minutes),
+        .quantity(.appleExerciseTime, "锻炼时间", "figure.run", .minutes)
     ]
 
     static let ecg = HealthMetric(title: "心电图", symbol: "waveform.path.ecg", source: .electrocardiogram)
@@ -60,7 +63,8 @@ struct HealthMetric: Identifiable, Sendable {
         .quantity(.appleWalkingSteadiness, "步行稳定性", "figure.walk", .percent)
     ]
 
-    static let all: [HealthMetric] = vitalSigns + activity + fitness + [ecg] + hearing + gait
+    static let otherMetrics: [HealthMetric] = [sleep, ecg] + activity + hearing + gait
+    static let all = bodyMetrics + otherMetrics
 
     private static func quantity(
         _ identifier: HKQuantityTypeIdentifier, _ title: String, _ symbol: String, _ unit: MetricUnit
@@ -78,10 +82,22 @@ enum MetricUnit: String, Sendable {
     case meters = "米"
     case floors = "层"
     case kilocalories = "千卡"
+    case minutes = "分钟"
+    case kilograms = "千克"
+    case heartRateDrop = "次"
     case oxygenUptake = "mL/kg/min"
     case decibels = "dB(A)"
     case metersPerSecond = "米/秒"
     case centimeters = "厘米"
+
+    var displayName: String {
+        switch self {
+        case .celsius: return "摄氏度"
+        case .oxygenUptake: return "毫升/千克/分"
+        case .decibels: return "A 计权分贝"
+        default: return rawValue
+        }
+    }
 
     func displayValue(_ number: Double) -> Double {
         self == .percent ? number * 100 : number
@@ -96,6 +112,9 @@ enum MetricUnit: String, Sendable {
         case .steps, .floors: return .count()
         case .meters: return .meter()
         case .kilocalories: return .kilocalorie()
+        case .minutes: return .minute()
+        case .kilograms: return .gramUnit(with: .kilo)
+        case .heartRateDrop: return .count()
         case .oxygenUptake:
             return HKUnit.literUnit(with: .milli)
                 .unitDivided(by: .gramUnit(with: .kilo))

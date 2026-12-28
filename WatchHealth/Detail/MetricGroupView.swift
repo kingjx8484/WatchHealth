@@ -21,45 +21,40 @@ enum MetricGroup: String, CaseIterable {
 
 @MainActor
 struct MetricGroupView: View {
+    @Environment(\.scenePhase) private var scenePhase
     let group: MetricGroup
     let model: HomeModel
-    @State private var revision = 0
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                if let manager = model.manager, model.access == .requested {
+                if let manager = model.manager, model.reportRequest(active: scenePhase == .active) != nil {
+                    if model.needsAccessGuide || group.metrics.allSatisfy({ model.snapshots[$0.id]?.hasReadableData == false }) {
+                        HealthAccessPanel()
+                    }
                     Text("最新采样与最近 30 天趋势")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     ForEach(group.metrics) { metric in
                         VStack(spacing: 0) {
-                            NavigationLink {
-                                MetricDetailView(metric: metric, manager: manager, initialPeriod: .month)
-                            } label: {
+                            NavigationLink(value: DashboardRoute.groupMetric(metric.id)) {
                                 MetricCard(metric: metric, snapshot: model.snapshots[metric.id], needsAccess: false)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             MetricTrendPanel(metric: metric, manager: manager, period: .month)
-                                .id(revision)
                                 .padding([.horizontal, .bottom], 14)
                         }
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+                        .background(HealthStyle.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                     }
                 } else {
-                    Text("请返回首页检查健康数据读取权限。").foregroundStyle(.secondary)
+                    HealthAccessPanel()
                 }
             }
             .padding()
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(HealthStyle.canvas)
         .navigationTitle(group.rawValue)
-        .refreshable { await refresh() }
-    }
-
-    private func refresh() async {
-        await model.refresh()
-        revision += 1
+        .refreshable { await model.refresh() }
     }
 }

@@ -1,0 +1,281 @@
+import Foundation
+import HealthKit
+import XCTest
+@testable import WatchHealth
+
+final class AnalysisTests: XCTestCase {
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? calendar.timeZone
+        return calendar
+    }
+
+    private func day(_ offset: Int) -> Date { Date(timeIntervalSince1970: Double(offset) * 86400) }
+
+    private func point(_ offset: Int, _ value: Double) -> MetricTrend.Point {
+        MetricTrend.Point(day: day(offset), value: value, minimum: nil, maximum: nil, series: 0)
+    }
+
+    func testStressInverseMappingClampsAndNeedsPositiveBaseline() {
+        let baseline: [Double?] = [nil, 40, 50, 800, .nan, 0]
+        for (value, score) in [(50.0, 50), (45, 60), (60, 30), (25, 100), (0.1, 100), (80, 0), (49.6, 51)] {
+            XCTAssertEqual(AnalysisMetric.stressScore(variability: value, previousDays: baseline), score)
+        }
+        let invalid: [Double?] = [nil, 0, -1, .nan, .infinity]
+        for value in invalid {
+            XCTAssertNil(AnalysisMetric.stressScore(variability: value, previousDays: baseline))
+        }
+        XCTAssertNil(AnalysisMetric.stressScore(variability: 45, previousDays: [0, nil, 40, 50, .infinity]))
+        let old: [Double?] = [80, 50, 60] + Array<Double?>(repeating: nil, count: 26)
+        XCTAssertNil(AnalysisMetric.stressScore(variability: 45, previousDays: old))
+    }
+
+    func testRollingBaselineIncludesHistoryBeforeMonthAndNeverFutureValues() {
+        let input = [point(-57, 40), point(-56, 50), point(-55, 60), point(-29, 45), point(-28, 50),
+                     point(-27, 48), point(-26, 45), point(0, 300), point(1, 99)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.variability: input])
+        let stress = history.series(.stress, in: .month)
+        XCTAssertEqual(stress.points.map(\.day), [day(-29), day(-28), day(-27), day(-26), day(0)])
+        XCTAssertEqual(stress.points.map(\.value), [60, 50, 54, 56, 0])
+        XCTAssertEqual(stress.median, 54)
+        XCTAssertEqual(stress.verticalDomain, 0...100)
+        XCTAssertEqual(history.series(.stress, in: .week).points.map(\.value), [0])
+        XCTAssertEqual(history.series(.variability, in: .week).median, 300)
+    }
+
+    func testAggregationUsesLocalWindowGapsRangeAndRealZeroMinutes() throws {
+        let readings: [AnalysisMetric: [MetricTrend.Point]] = [
+            .exercise: [point(-30, 600), point(-29, 90), point(-7, 100), point(-6, 0), point(-4, 30),
+                        point(-3, 90), point(-2, -1), point(-1, .infinity), point(0, 20), point(1, 50)],
+            .daylight: [point(0, 0)], .resting: [point(-1, 0), point(-2, .nan), point(0, 64)]
+        ]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: readings)
+        let week = history.series(.exercise, in: .week)
+        XCTAssertEqual(week.dailyValues, [0, nil, 30, 90, nil, nil, 20])
+        XCTAssertEqual(week.points.map(\.value), [0, 30, 90, 20])
+        XCTAssertEqual(week.points.map(\.series), [0, 1, 1, 3])
+        XCTAssertEqual(week.median, 25)
+        XCTAssertEqual(week.range, 0...90)
+        XCTAssertEqual(history.series(.exercise, in: .month).points.count, 6)
+        XCTAssertEqual(history.series(.exercise, in: .month).median, 60)
+        XCTAssertEqual(history.series(.resting, in: .week).points.map(\.value), [64])
+        let flat = history.series(.daylight, in: .month)
+        XCTAssertEqual(flat.median, 0)
+        XCTAssertLessThan(flat.verticalDomain.lowerBound, flat.verticalDomain.upperBound)
+        XCTAssertEqual(history.dates(in: .week), (-6...0).map { day($0) })
+        XCTAssertEqual(history.dates(in: .month).count, 30)
+        XCTAssertEqual(try XCTUnwrap(history.dates(in: .month).first), day(-29))
+    }
+
+    func testSleepUsesWakeDayAndOnlyStagedSeconds() {
+        let midnight = day(0)
+        let interval = DateInterval(start: midnight.addingTimeInterval(-21600), end: midnight.addingTimeInterval(43200))
+        let summary = SleepSummary(segments: [
+            .init(stage: .asleepCore, start: midnight.addingTimeInterval(-3600), end: midnight.addingTimeInterval(21600)),
+            .init(stage: .awake, start: midnight, end: midnight.addingTimeInterval(1800)),
+            .init(stage: .asleepUnspecified, start: midnight.addingTimeInterval(21600), end: interval.end)
+        ], within: interval)
+        let empty = SleepSummary(segments: [], within: DateInterval(start: day(-2), end: day(-1)))
+        let history = AnalysisHistory(at: interval.end, calendar: calendar, nights: [summary, empty])
+        let series = history.series(.sleep, in: .week)
+        XCTAssertEqual(series.points.map(\.day), [midnight])
+        XCTAssertEqual(series.median, 6.5)
+    }
+
+    func testEmptyAndFailedReadingsHaveNoFabricatedPoints() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, failed: [.variability])
+        XCTAssertFalse(history.hasRecords)
+        XCTAssertFalse(AnalysisHistory(at: day(0), calendar: calendar, daily: [.variability: [point(-30, 45)]]).hasRecords)
+        XCTAssertTrue(AnalysisHistory(at: day(0), calendar: calendar, daily: [.daylight: [point(0, 0)]]).hasRecords)
+        XCTAssertEqual(history.failed, [.variability, .stress])
+        for metric in AnalysisMetric.allCases {
+            let series = history.series(metric, in: .month)
+            XCTAssertNil(series.median)
+            XCTAssertNil(series.range)
+            XCTAssertTrue(series.points.isEmpty)
+        }
+    }
+
+    func testCalendarWindowsRespectSpringForward() throws {
+        var local = calendar
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let now = try XCTUnwrap(local.date(from: DateComponents(year: 2024, month: 3, day: 12, hour: 14)))
+        let history = AnalysisHistory(at: now, calendar: local)
+        let week = history.dates(in: .week)
+        XCTAssertEqual(week.map { local.component(.day, from: $0) }, [6, 7, 8, 9, 10, 11, 12])
+        XCTAssertTrue(week.allSatisfy { local.component(.hour, from: $0) == 0 })
+    }
+
+    func testExtremeRatiosSaturateWithoutOverflowAndMissingDaysUseSlots() {
+        let tiny = Double.leastNonzeroMagnitude
+        let huge = Double.greatestFiniteMagnitude
+        XCTAssertEqual(AnalysisMetric.stressScore(variability: huge, previousDays: [tiny, tiny, tiny]), 0)
+        XCTAssertEqual(AnalysisMetric.stressScore(variability: tiny, previousDays: [huge, huge, huge]), 100)
+        XCTAssertEqual(AnalysisMetric.stressScore(variability: tiny, previousDays: [tiny, tiny, tiny]), 50)
+        XCTAssertEqual(AnalysisMetric.stressScore(variability: huge, previousDays: [huge, huge, huge, huge]), 50)
+        XCTAssertNil(AnalysisMetric.stressScore(variability: 50, previousDays: []))
+        XCTAssertNil(AnalysisMetric.stressScore(variability: 50, previousDays: [50]))
+        let prior: [Double?] = [50, 50, 50] + Array<Double?>(repeating: nil, count: 25)
+        XCTAssertEqual(AnalysisMetric.stressScore(variability: 50, previousDays: prior), 50)
+        XCTAssertNil(AnalysisMetric.stressScore(variability: 50, previousDays: prior + [nil]))
+    }
+
+    func testMidnightDSTGapDoesNotMoveHistoryAwayFromItsDailyKeys() throws {
+        var local = calendar
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Sao_Paulo"))
+        let now = try XCTUnwrap(local.date(from: DateComponents(year: 2018, month: 11, day: 4, hour: 18)))
+        let prior = try XCTUnwrap(local.date(from: DateComponents(year: 2018, month: 11, day: 3, hour: 0)))
+        let yesterday = MetricTrend.Point(day: prior, value: 50, minimum: nil, maximum: nil, series: 0)
+        let history = AnalysisHistory(at: now, calendar: local, daily: [.resting: [yesterday]])
+        let dates = history.dates(in: .week)
+        XCTAssertEqual(dates.map { local.component(.hour, from: $0) }, [0, 0, 0, 0, 0, 0, 1])
+        XCTAssertEqual(dates, TrendPeriod.week.dates(endingAt: now, calendar: local))
+        XCTAssertEqual(history.series(.resting, in: .week).points.map(\.day), [prior])
+        XCTAssertEqual(TrendPeriod.month.dates(endingAt: now, calendar: local, precedingDays: 28).count, 58)
+    }
+
+    func testInvalidWindowInputsReturnNoDatesOrPoints() {
+        let invalid = Date(timeIntervalSinceReferenceDate: .nan)
+        let history = AnalysisHistory(at: invalid, calendar: calendar, daily: [.exercise: [point(0, 60)]])
+        XCTAssertTrue(history.dates(in: .week).isEmpty)
+        XCTAssertTrue(history.series(.exercise, in: .month).points.isEmpty)
+        for extra in [Int.min, -1, 29, Int.max] {
+            XCTAssertTrue(TrendPeriod.month.dates(endingAt: day(0), calendar: calendar, precedingDays: extra).isEmpty)
+        }
+    }
+
+    func testChartAxisShowsLocalEndpointsAndKeepsIsolatedValuesInFiniteDomain() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(-6, 0)], .variability: [point(0, .greatestFiniteMagnitude)]
+        ])
+        let week = history.series(.exercise, in: .week)
+        XCTAssertEqual(week.axisDays, [day(-6), day(-4), day(-2), day(0)])
+        XCTAssertEqual(week.points.count, 1)
+        XCTAssertEqual(week.verticalDomain, 0...1)
+        let month = history.series(.variability, in: .month)
+        XCTAssertEqual(month.axisDays, [day(-29), day(-19), day(-10), day(0)])
+        XCTAssertTrue(month.verticalDomain.lowerBound.isFinite)
+        XCTAssertTrue(month.verticalDomain.upperBound.isFinite)
+        XCTAssertLessThan(month.verticalDomain.lowerBound, month.verticalDomain.upperBound)
+        XCTAssertTrue(month.verticalDomain.contains(Double.greatestFiniteMagnitude))
+    }
+
+    func testReportRequestsRejectStaleDaysTimeZonesAndBlockedAccess() throws {
+        let current = DashboardDay(at: day(0), calendar: calendar)
+        func request(_ access: HealthAccess, active: Bool = true, revision: Int = 1) -> ReportRequest? {
+            ReportRequest(at: day(0), calendar: calendar, loadedDay: current, access: access, active: active, revision: revision)
+        }
+        let valid = try XCTUnwrap(request(.requested))
+        XCTAssertEqual(valid.today, day(0))
+        XCTAssertNotEqual(valid, request(.requested, revision: 2))
+        XCTAssertNil(request(.requested, active: false))
+        for access in [HealthAccess.checking, .failed, .needsRequest, .unavailable] { XCTAssertNil(request(access)) }
+        XCTAssertNil(ReportRequest(at: day(1), calendar: calendar, loadedDay: current, access: .requested, active: true, revision: 1))
+        var shifted = calendar
+        shifted.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 3600))
+        XCTAssertNil(ReportRequest(at: day(0), calendar: shifted, loadedDay: current, access: .requested, active: true, revision: 1))
+    }
+
+    func testPeriodSwitchKeepsEverySelectedMetricEvenWithNoData() {
+        let empty = AnalysisHistory(at: day(0), calendar: calendar)
+        var selection = AnalysisSelection()
+        XCTAssertEqual(selection.period, .week)
+        XCTAssertEqual(selection.metric, .stress)
+        for metric in AnalysisMetric.allCases {
+            selection.metric = metric
+            for period in [TrendPeriod.month, .week, .month, .week] {
+                selection.period = period
+                XCTAssertEqual(selection.metric, metric)
+                let series = selection.series(in: empty)
+                XCTAssertEqual(series.dailyValues.count, period.rawValue)
+                XCTAssertTrue(series.points.isEmpty)
+                XCTAssertNil(series.median)
+                XCTAssertNil(series.range)
+            }
+        }
+    }
+
+    func testSwitchRecomputesMedianAndRangeWithoutSwitchingMetrics() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .resting: [point(-30, 200), point(-29, 40), point(-7, 44), point(-6, 50), point(-3, 60), point(0, 90)],
+            .exercise: [point(-7, 35)]
+        ])
+        var selection = AnalysisSelection()
+        selection.metric = .resting
+        let week = selection.series(in: history)
+        XCTAssertEqual(week.median, 60)
+        XCTAssertEqual(week.range, 50...90)
+        selection.period = .month
+        let month = selection.series(in: history)
+        XCTAssertEqual(month.median, 50)
+        XCTAssertEqual(month.range, 40...90)
+        XCTAssertEqual(month.points.count, 5)
+        selection.metric = .exercise
+        XCTAssertEqual(selection.series(in: history).range, 35...35)
+        selection.period = .week
+        XCTAssertNil(selection.series(in: history).median)
+        XCTAssertEqual(selection.metric, .exercise)
+        selection.period = .month
+        XCTAssertEqual(selection.series(in: history).median, 35)
+    }
+
+    func testMedianAndRangeHandleEvenCountsInvalidPointsAndExtremeValues() throws {
+        let maximum = Double.greatestFiniteMagnitude
+        let readings = [point(-6, maximum), point(-5, .nan), point(-4, maximum / 2),
+                        point(-3, .infinity), point(-2, -1), point(-1, 0), point(1, 1)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.variability: readings])
+        let series = history.series(.variability, in: .week)
+        XCTAssertEqual(series.points.count, 2)
+        XCTAssertEqual(series.range, (maximum / 2)...maximum)
+        let median = try XCTUnwrap(series.median)
+        XCTAssertTrue(median.isFinite)
+        XCTAssertEqual(median / maximum, 0.75, accuracy: 1e-12)
+        XCTAssertTrue(series.verticalDomain.contains(median))
+    }
+
+    func testAnalysisSeriesPreservesOnlyMeaningfulZeroesAndValidStressScores() {
+        let days = (-6...0).map { day($0) }
+        let values: [Date: Double] = [day(-6): 0, day(-5): 100, day(-4): -1, day(-3): 101,
+                                     day(-2): .infinity, day(-1): .nan, day(0): 25]
+        let pressure = AnalysisSeries(metric: .stress, days: days, values: values)
+        XCTAssertEqual(pressure.points.map(\.value), [0, 100, 25])
+        XCTAssertEqual(pressure.median, 25)
+        XCTAssertEqual(pressure.range, 0...100)
+        for metric in [AnalysisMetric.sleep, .variability, .resting] {
+            let series = AnalysisSeries(metric: metric, days: days, values: [day(0): 0])
+            XCTAssertNil(series.range)
+            XCTAssertNil(series.median)
+        }
+        for metric in [AnalysisMetric.exercise, .daylight] {
+            let series = AnalysisSeries(metric: metric, days: days, values: [day(0): 0])
+            XCTAssertEqual(series.range, 0...0)
+            XCTAssertEqual(series.median, 0)
+        }
+    }
+
+    func testStressRoundsHalfPointsAndUsesMedianOfEvenBaseline() {
+        let baseline: [Double?] = [100, 190, nil, 210, 500, .nan]
+        let cases: [(Double, Int)] = [(99, 100), (101, 100), (145, 78), (200, 50), (255, 23), (299, 1), (300, 0)]
+        for (current, expected) in cases {
+            XCTAssertEqual(AnalysisMetric.stressScore(variability: current, previousDays: baseline), expected)
+        }
+        XCTAssertNil(AnalysisMetric.stressScore(variability: 100, previousDays: [nil, 0, .infinity, .nan, -1]))
+    }
+
+    func testSingleCrossMidnightSleepProducesOneWakeDayMedianAndRangeInBothPeriods() {
+        let start = day(0).addingTimeInterval(-7200)
+        let end = day(0).addingTimeInterval(18000)
+        let summary = SleepSummary(segments: [
+            .init(stage: .asleepCore, start: start, end: end),
+            .init(stage: .awake, start: day(0).addingTimeInterval(-900), end: day(0).addingTimeInterval(900))
+        ], within: DateInterval(start: start, end: end))
+        let history = AnalysisHistory(at: end, calendar: calendar, nights: [summary])
+        for period in TrendPeriod.allCases {
+            let series = history.series(.sleep, in: period)
+            XCTAssertEqual(series.points.map(\.day), [day(0)])
+            XCTAssertEqual(series.median, 6.5)
+            XCTAssertEqual(series.range, 6.5...6.5)
+            XCTAssertNil(history.series(.stress, in: period).median)
+        }
+    }
+}

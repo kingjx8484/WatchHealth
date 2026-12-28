@@ -9,32 +9,23 @@ struct SampleChanges: Sendable {
 }
 
 extension HealthKitManager {
-    private enum AnchorError: Error {
-        case missingAnchor
-    }
-
     func changes(
         for metric: HealthMetric, since start: Date?, through end: Date? = nil,
-        anchor: HKQueryAnchor?, limit: Int = HKObjectQueryNoLimit
+        anchor: HKQueryAnchor?, limit: Int? = nil
     ) async throws -> SampleChanges {
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictEndDate)
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKAnchoredObjectQuery(
-                type: metric.sampleType, predicate: predicate, anchor: anchor, limit: limit
-            ) { _, samples, deletions, nextAnchor, error in
-                do {
-                    if let error { throw error }
-                    guard let nextAnchor else { throw AnchorError.missingAnchor }
-                    let records = try (samples ?? []).compactMap { try self.record($0, for: metric) }
-                    continuation.resume(returning: SampleChanges(
-                        additions: records, deleted: Set((deletions ?? []).map(\.uuid)), anchor: nextAnchor,
-                        received: (samples?.count ?? 0) + (deletions?.count ?? 0)
-                    ))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-            store.execute(query)
+        try Task.checkCancellation()
+        let predicate = Self.recordPredicate(since: start, through: end)
+        let query = HKAnchoredObjectQueryDescriptor<HKSample>(
+            predicates: [.sample(type: metric.sampleType, predicate: predicate)], anchor: anchor, limit: limit
+        )
+        let page = try await run(query)
+        let records = try page.addedSamples.compactMap { sample in
+            try Task.checkCancellation()
+            return try record(sample, for: metric)
         }
+        return SampleChanges(
+            additions: records, deleted: Set(page.deletedObjects.map(\.uuid)), anchor: page.newAnchor,
+            received: page.addedSamples.count + page.deletedObjects.count
+        )
     }
 }

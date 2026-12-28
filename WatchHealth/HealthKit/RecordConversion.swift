@@ -2,7 +2,7 @@ import Foundation
 import HealthKit
 
 extension SampleRecord {
-    func metricSample(for metric: HealthMetric, recording: HKElectrocardiogram? = nil) -> MetricSample? {
+    func metricSample(for metric: HealthMetric, recording: HKElectrocardiogram?) -> MetricSample? {
         let reading: MetricValue
         switch (metric.source, value) {
         case (.quantity(_, let unit), .quantity(let number)):
@@ -10,12 +10,9 @@ extension SampleRecord {
         case (.sleep, .sleep(let code)):
             guard let stage = HKCategoryValueSleepAnalysis(rawValue: code) else { return nil }
             reading = .sleepStage(stage, duration: endDate.timeIntervalSince(startDate))
-        case (.electrocardiogram, .electrocardiogram(let code)):
-            if let recording {
-                reading = .electrocardiogram(recording)
-            } else {
-                reading = .cachedECG(HKElectrocardiogram.Classification(rawValue: code) ?? .unrecognized)
-            }
+        case (.electrocardiogram, .electrocardiogram):
+            guard let recording, recording.uuid == id else { return nil }
+            reading = .electrocardiogram(recording)
         default:
             return nil
         }
@@ -34,7 +31,7 @@ extension SampleRecord {
             unit = measurementUnit.rawValue
         case .sleep(let code):
             let stage = HKCategoryValueSleepAnalysis(rawValue: code)
-            exported = .text(stage.map(MetricFormatter.sleepStage) ?? "未知阶段")
+            exported = .text(stage == .asleepREM ? "REM" : (stage.map(MetricFormatter.sleepStage) ?? "未知阶段"))
             unit = "分期"
         case .electrocardiogram(let code):
             let classification = HKElectrocardiogram.Classification(rawValue: code) ?? .unrecognized

@@ -1,56 +1,88 @@
 import SwiftUI
 
-struct AuthorizationCard: View {
+struct AuthorizationState: Equatable {
     let access: HealthAccess
     let readableCount: Int
     let isRefreshing: Bool
+
+    var connected: Bool { access == .requested && readableCount > 0 }
+    var needsGuide: Bool { access != .requested || (!isRefreshing && !connected) }
+    var canRequest: Bool { !isRefreshing && (access == .needsRequest || access == .failed || access == .requested) }
+
+    var status: String {
+        switch access {
+        case .checking: return "检查中"
+        case .unavailable: return "设备不支持"
+        case .needsRequest: return "待授权"
+        case .requested:
+            if connected { return "已连接" }
+            return isRefreshing ? "读取中" : "暂无可读记录"
+        case .failed: return "检查失败"
+        }
+    }
+
+    var message: String {
+        switch access {
+        case .checking: return "正在检查健康数据读取权限。"
+        case .unavailable: return "此设备无法访问健康数据。喝水和慢呼吸仍可在本机记录。"
+        case .needsRequest: return "选择允许读取的指标。应用不会向“健康”写入或修改数据。"
+        case .requested:
+            if connected { return "本次读到 \(readableCount) 项指标，不代表已获全部读取权限。未显示的项目可能尚未同步或未开放读取。" }
+            return isRefreshing ? "正在从“健康”读取记录。" : "未读到记录。系统不会区分没有数据和没有读取权限。"
+        case .failed: return "暂时无法检查权限，请解锁设备后重试。"
+        }
+    }
+}
+
+struct AuthorizationCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var expanded = false
+    let state: AuthorizationState
     let onAction: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Image(systemName: "lock.shield.fill")
-                    .foregroundStyle(.teal)
-                    .accessibilityHidden(true)
-                Text(title).font(.headline)
-                Spacer()
-                if isRefreshing { ProgressView() }
-            }
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            if access == .needsRequest || access == .failed {
-                Button(action: onAction) {
-                    Text(access == .needsRequest ? "请求读取授权" : "重试")
-                        .frame(maxWidth: .infinity)
+        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
+        HealthCard {
+            VStack(alignment: .leading, spacing: 12) {
+                layout {
+                    CardHeading(title: "健康权限", symbol: "heart.fill", color: HealthStyle.rose)
+                    if typeSize < .xxLarge { Spacer(minLength: 4) }
+                    HStack {
+                        if state.isRefreshing { ProgressView().controlSize(.small) }
+                        StatusBadge(title: state.status, color: state.connected ? HealthStyle.teal : HealthStyle.muted)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isRefreshing)
+                Text(state.message).font(.subheadline).foregroundStyle(HealthStyle.muted)
+                if state.connected {
+                    DisclosureGroup("管理读取权限", isExpanded: $expanded) {
+                        management.padding(.top, 8)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                } else if state.access == .requested && state.needsGuide {
+                    management
+                } else if state.access == .needsRequest || state.access == .failed {
+                    requestButton
+                }
             }
         }
-        .padding()
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
     }
 
-    private var title: String {
-        switch access {
-        case .checking: return "正在检查健康数据访问状态"
-        case .unavailable: return "健康数据不可用"
-        case .needsRequest: return "选择要读取的健康数据"
-        case .requested:
-            return readableCount > 0 ? "已读取 \(readableCount) 项指标" : "已请求读取权限"
-        case .failed: return "暂时无法确认访问状态"
+    private var management: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("打开系统“设置” → “隐私与安全性” → “健康”，选择本应用，按需开启读取权限。返回后会重新读取。")
+            Text("只有新增可请求的权限时，系统才会再次显示授权面板。")
+            requestButton
         }
+        .font(.footnote).foregroundStyle(HealthStyle.muted)
     }
 
-    private var message: String {
-        switch access {
-        case .checking: return "正在连接“健康”App。"
-        case .unavailable: return "此设备不支持访问 HealthKit。"
-        case .needsRequest: return "从“健康”读取 Apple Watch 等来源的记录，仅在本机显示，不写入数据。"
-        case .requested:
-            return "缺少记录时，请确认数据已同步，或在“健康”App 中检查 WatchHealth 的读取权限。"
-        case .failed: return "请解锁设备并重试，也可以在“健康”App 中检查访问权限。"
+    private var requestButton: some View {
+        Button(action: onAction) {
+            Text(state.access == .requested ? "重新检查读取权限" : "请求读取授权")
+                .font(.subheadline.bold()).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 32)
         }
+        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+        .tint(AppTab.analysis.start)
+        .disabled(!state.canRequest)
     }
 }

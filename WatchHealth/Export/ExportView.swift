@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 struct ExportView: View {
+    @Environment(HomeModel.self) private var home
     private struct Options: Equatable {
         var range: SampleRange = .week
         var format: ExportFormat = .json
@@ -17,6 +18,9 @@ struct ExportView: View {
 
     var body: some View {
         Form {
+            if home.needsAccessGuide {
+                HealthAccessPanel().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }
             Section("导出设置") {
                 Picker("时间范围", selection: $options.range) {
                     ForEach(SampleRange.allCases, id: \.self) { range in
@@ -87,12 +91,13 @@ struct ExportView: View {
 
     private func generate() {
         clearFile()
+        let generation = home.generation
         let metrics = HealthMetric.all.filter { options.selected.contains($0.id) }
         job = Task { @MainActor in
             defer { job = nil }
             do {
                 let output = try await manager.export(metrics: metrics, range: options.range, format: options.format)
-                guard !Task.isCancelled else {
+                guard !Task.isCancelled, generation == home.generation, home.access == .requested else {
                     output.remove()
                     return
                 }

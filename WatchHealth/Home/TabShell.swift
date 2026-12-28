@@ -1,0 +1,156 @@
+import Foundation
+import SwiftUI
+
+enum DashboardRoute: Hashable {
+    case sleep
+    case metric(String)
+    case groupMetric(String)
+    case recording(UUID)
+    case group(MetricGroup)
+    case export
+
+    init(metric: HealthMetric) {
+        if case .sleep = metric.source {
+            self = .sleep
+        } else {
+            self = .metric(metric.id)
+        }
+    }
+
+    var metricDestination: (metric: HealthMetric, period: TrendPeriod)? {
+        let target: (id: String, period: TrendPeriod)
+        switch self {
+        case .metric(let id): target = (id, .week)
+        case .groupMetric(let id): target = (id, .month)
+        default: return nil
+        }
+        guard let metric = HealthMetric.all.first(where: { $0.id == target.id }),
+              metric.id != HealthMetric.sleep.id else { return nil }
+        return (metric, target.period)
+    }
+}
+
+struct TabNavigation {
+    var selection: AppTab = .today
+    private var paths: [AppTab: [DashboardRoute]] = [:]
+
+    subscript(tab: AppTab) -> [DashboardRoute] {
+        get { paths[tab] ?? [] }
+        set { paths[tab] = newValue }
+    }
+}
+
+@MainActor
+struct TabShell: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.timeZone) private var timeZone
+    @Environment(HomeModel.self) private var model
+    @State private var navigation = TabNavigation()
+
+    var body: some View {
+        TabView(selection: $navigation.selection) {
+            ForEach(AppTab.allCases) { tab in
+                NavigationStack(path: Binding(get: { navigation[tab] }, set: { navigation[tab] = $0 })) {
+                    Group {
+                        switch tab {
+                        case .today: HomeView()
+                        case .sleep: SleepPage()
+                        case .analysis: AnalysisPage()
+                        case .settings: SettingsPage()
+                        }
+                    }
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationDestination(for: DashboardRoute.self) { route in
+                        destination(route).toolbar(.visible, for: .navigationBar)
+                    }
+                }
+                .tint(tab.tint)
+                .toolbar(.hidden, for: .tabBar)
+                .tag(tab)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { FloatingTabBar(selection: $navigation.selection) }
+        .overlay {
+            if scenePhase != .active { HealthStyle.canvas.ignoresSafeArea() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { model.suspendReadings() }
+        }
+        .onChange(of: timeZone) {
+            if scenePhase == .active { Task { await model.refreshIfDayChanged() } }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await model.refresh() }
+        }
+        .task(id: model.reportRequest(active: scenePhase == .active)) {
+            if scenePhase == .active, model.access == .requested { await model.loadDashboard() }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ route: DashboardRoute) -> some View {
+        switch route {
+        case .sleep:
+            liveDetail { SleepDetailView(metric: .sleep, manager: $0) }
+        case .recording(let identifier):
+            liveDetail { ECGDetailView(identifier: identifier, manager: $0) }
+        case .metric, .groupMetric:
+            liveDetail { manager in
+                if let target = route.metricDestination {
+                    MetricDetailView(metric: target.metric, manager: manager, initialPeriod: target.period)
+                } else {
+                    Text("找不到这项指标，请返回重试。")
+                }
+            }
+        case .group(let group):
+            MetricGroupView(group: group, model: model)
+        case .export:
+            liveDetail { ExportView(manager: $0) }
+        }
+    }
+
+    @ViewBuilder
+    private func liveDetail<Content: View>(@ViewBuilder content: (HealthKitManager) -> Content) -> some View {
+        if let manager = model.manager, model.reportRequest(active: scenePhase == .active) != nil {
+            content(manager).id(model.generation)
+        } else {
+            ScrollView { HealthAccessPanel().padding() }.background(HealthStyle.canvas)
+        }
+    }
+}
+
+@MainActor
+struct HealthAccessPanel: View {
+    @Environment(HomeModel.self) private var model
+
+    var body: some View {
+        AuthorizationCard(state: model.authorization) {
+            Task { await model.refresh(requestAccess: true) }
+        }
+    }
+}
+
+struct PageLinkCard: View {
+    let route: DashboardRoute
+    let title: String
+    let symbol: String
+    let color: Color
+    let detail: String
+
+    var body: some View {
+        NavigationLink(value: route) {
+            HealthCard {
+                HStack(spacing: 12) {
+                    IconBadge(symbol: symbol, color: color, size: 44)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.headline).foregroundStyle(HealthStyle.ink)
+                        Text(detail).font(.caption).foregroundStyle(HealthStyle.muted)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(HealthStyle.muted)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}

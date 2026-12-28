@@ -15,9 +15,10 @@ struct SleepPage: View {
     @State private var selection = SleepSelection()
     @State private var boundary: (report: ReportRequest, failed: Bool)?
     @State private var loaded: (request: Request, result: QueryResult<SleepData>)?
+    @State private var loadedVitals: (request: Request, value: SleepVitals)?
 
-    private func currentRequest(at now: Date, calendar: Calendar) -> Request {
-        Request(report: home.reportRequest(active: scenePhase == .active, at: now, calendar: calendar),
+    private func currentRequest(at now: Date, calendar: Calendar, scope: ReportVersions.Scope = .sleep) -> Request {
+        Request(report: home.reportRequest(active: scenePhase == .active, at: now, calendar: calendar, scope: scope),
                 day: selection.day(at: now, calendar: calendar), mode: mode)
     }
 
@@ -31,11 +32,14 @@ struct SleepPage: View {
         let stages = data?.stages
         let goal = home.goals.values.sleep
         let score = data?.score(goal: goal, calendar: calendar)
+        let vitalRequest = data?.vitalNights.isEmpty == false
+            ? currentRequest(at: now, calendar: calendar, scope: .vitals) : nil
+        let vitals = loadedVitals?.request == vitalRequest ? loadedVitals?.value : nil
         let historyReady = boundary?.report == request.report && boundary?.failed == false
         DashboardPage(tab: .sleep) {
             SleepHeader(mode: $mode, selection: $selection, date: request.day, today: today,
                         historyReady: historyReady,
-                        stages: stages, score: score, conclusion: data?.vitals.conclusion)
+                        stages: stages, score: score, conclusion: vitals?.conclusion)
         } content: {
             if home.needsAccessGuide || home.snapshots[HealthMetric.sleep.id]?.hasReadableData == false {
                 HealthAccessPanel()
@@ -46,17 +50,26 @@ struct SleepPage: View {
                         .font(.footnote).foregroundStyle(HealthStyle.muted)
                 }
                 if let stages {
+                    if let note = stages.boundaryNote {
+                        Text(note).font(.footnote).foregroundStyle(HealthStyle.muted)
+                    }
                     SleepStagesCard(stages: stages, mode: mode)
                 } else {
                     emptyCard(response)
                 }
                 if mode == .night {
-                    SleepDebtCard(goalMinutes: home.goals.binding(for: .sleep),
-                                  debt: data?.debt(goal: goal),
-                                  isToday: request.day == today)
-                    if let score, let data {
-                        SleepScoreCard(score: score, goal: goal)
-                        SleepVitalsCard(vitals: data.vitals)
+                    if stages?.summary.isOngoing == true {
+                        Text("记录结束后再计算参考分、睡眠债和建议。")
+                            .font(.subheadline).foregroundStyle(HealthStyle.muted)
+                    } else if response != nil, response?.didFail != true {
+                        SleepDebtCard(goalMinutes: home.goals.binding(for: .sleep),
+                                      debt: data?.debt(goal: goal), isToday: request.day == today)
+                    }
+                    if let score { SleepScoreCard(score: score, goal: goal) }
+                    if let vitals {
+                        SleepVitalsCard(vitals: vitals)
+                    } else if vitalRequest != nil {
+                        ProgressView("正在读取生命体征…")
                     }
                 }
                 PageLinkCard(route: .sleep, title: "睡眠记录", symbol: "bed.double.fill", color: HealthStyle.purple,
@@ -69,7 +82,7 @@ struct SleepPage: View {
         .task(id: request.report) { @MainActor in
             guard let report = request.report, let manager = home.manager, !Task.isCancelled else { return }
             let start = await manager.firstSleepStart(at: Date())
-            guard !Task.isCancelled, report == home.reportRequest(active: scenePhase == .active) else { return }
+            guard !Task.isCancelled, report == home.reportRequest(active: scenePhase == .active, scope: .sleep) else { return }
             switch start {
             case .value(let date): selection.updateHistory(firstSleepStart: date, at: report.today, calendar: report.calendar)
             case .empty: selection = SleepSelection()
@@ -88,6 +101,15 @@ struct SleepPage: View {
             let result = await manager.sleepData(mode: request.mode, day: request.day, at: Date(), calendar: report.calendar)
             guard !Task.isCancelled, request == currentRequest(at: Date(), calendar: .current) else { return }
             loaded = (request, result)
+        }
+        .task(id: vitalRequest) { @MainActor in
+            guard let vitalRequest, let data, let manager = home.manager, !Task.isCancelled else {
+                if !Task.isCancelled { loadedVitals = nil }
+                return
+            }
+            let readings = await manager.sleepVitals(for: data.vitalNights)
+            guard !Task.isCancelled, vitalRequest == currentRequest(at: Date(), calendar: .current, scope: .vitals) else { return }
+            loadedVitals = (vitalRequest, readings)
         }
     }
 
@@ -161,15 +183,18 @@ private struct SleepHeader: View {
                     duration
                     if !isNight, let stages, stages.sessions.count > 1 {
                         Text("共 \(stages.sessions.count) 段小憩").font(.headline).foregroundStyle(lavender)
-                    } else if let span = stages?.span {
+                    } else if let stages {
+                        let span = stages.span
                         HStack(spacing: 8) {
+                            if stages.summary.clippedStart { Text(stages.startLabel).font(.caption) }
                             Text(MetricFormatter.clock(span.start))
                             Image(systemName: "arrow.right").font(.caption)
+                            if stages.summary.clippedEnd { Text(stages.endLabel).font(.caption) }
                             Text(MetricFormatter.clock(span.end))
                         }
                         .font(.headline).monospacedDigit().foregroundStyle(lavender)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("入睡 \(MetricFormatter.clock(span.start))，醒来 \(MetricFormatter.clock(span.end))")
+                        .accessibilityLabel("\(stages.startLabel) \(MetricFormatter.clock(span.start))，\(stages.endLabel) \(MetricFormatter.clock(span.end))")
                     } else {
                         Text("入睡 —  →  醒来 —").font(.subheadline).foregroundStyle(lavender)
                     }

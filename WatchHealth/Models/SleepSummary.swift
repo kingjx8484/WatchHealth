@@ -9,6 +9,12 @@ struct SleepSummary: Identifiable, Sendable {
 
         var id: Date { start }
         var duration: TimeInterval { end.timeIntervalSince(start) }
+        var isValid: Bool {
+            start.timeIntervalSinceReferenceDate.isFinite && end.timeIntervalSinceReferenceDate.isFinite
+                && duration.isFinite && start < end
+        }
+
+        var isStagedSleep: Bool { stage != .awake && SleepSummary.stages.contains(stage) }
     }
 
     static let stages: [HKCategoryValueSleepAnalysis] = [.awake, .asleepREM, .asleepCore, .asleepDeep]
@@ -32,6 +38,9 @@ struct SleepSummary: Identifiable, Sendable {
     let endDate: Date
     let segments: [Segment]
     let hasUnstagedSleep: Bool
+    private(set) var clippedStart = false
+    private(set) var clippedEnd = false
+    private(set) var isOngoing = false
 
     var id: Date { endDate }
     var asleepDuration: TimeInterval {
@@ -58,7 +67,13 @@ struct SleepSummary: Identifiable, Sendable {
         }
     }
 
-    init(segments: [Segment], within interval: DateInterval, forNap: Bool = false) {
+    static func firstSleepStart(in segments: [Segment], before now: Date) -> Date? {
+        segments.lazy.filter {
+            $0.isValid && $0.start < now && ($0.isStagedSleep || $0.stage == .asleepUnspecified)
+        }.map(\.start).min()
+    }
+
+    init(segments: [Segment], within interval: DateInterval, forNap: Bool = false, asOf now: Date? = nil) {
         endDate = interval.end
         guard interval.duration.isFinite, interval.duration > 0,
               interval.start.timeIntervalSinceReferenceDate.isFinite, interval.end.timeIntervalSinceReferenceDate.isFinite else {
@@ -67,9 +82,7 @@ struct SleepSummary: Identifiable, Sendable {
             return
         }
         let overlapping = segments.filter { segment in
-            segment.start.timeIntervalSinceReferenceDate.isFinite && segment.end.timeIntervalSinceReferenceDate.isFinite
-                && segment.duration.isFinite && segment.start < segment.end
-                && segment.start < interval.end && segment.end > interval.start
+            segment.isValid && segment.start < interval.end && segment.end > interval.start
         }
         hasUnstagedSleep = overlapping.contains { $0.stage == .asleepUnspecified }
         let merged = Self.mergeOverlaps(overlapping.filter { Self.stages.contains($0.stage) }, within: interval)
@@ -83,6 +96,13 @@ struct SleepSummary: Identifiable, Sendable {
             }
         } else {
             self.segments = merged
+        }
+        if let first = self.segments.first, first.isStagedSleep, first.start == interval.start {
+            clippedStart = overlapping.contains { $0.isStagedSleep && $0.start < interval.start }
+        }
+        if let last = self.segments.last, last.isStagedSleep, last.end == interval.end {
+            clippedEnd = overlapping.contains { $0.isStagedSleep && $0.end > interval.end }
+            isOngoing = clippedEnd && interval.end == now
         }
     }
 

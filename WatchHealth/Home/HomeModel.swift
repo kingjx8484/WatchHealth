@@ -18,24 +18,94 @@ struct RefreshQueue {
 
 @MainActor
 @Observable
+final class RefreshCoordinator {
+    @ObservationIgnored private var queue = RefreshQueue()
+    private var worker: Task<Void, Never>?
+    var isRunning: Bool { worker != nil }
+    var hasPending: Bool { queue.pending != nil }
+
+    func submit(requestAccess: Bool, refresh: @escaping @MainActor (Bool) async -> Void) async {
+        queue.enqueue(requestAccess: requestAccess)
+        if let worker {
+            await worker.value
+            return
+        }
+        let task = Task<Void, Never> { @MainActor [self] in
+            while !Task.isCancelled, let intent = queue.take() {
+                await refresh(intent == .requestAccess)
+            }
+            if !Task.isCancelled { worker = nil }
+        }
+        worker = task
+        await task.value
+    }
+
+    func cancel() {
+        queue = RefreshQueue()
+        worker?.cancel()
+        worker = nil
+    }
+}
+
+struct SyncSignals {
+    private var queued: Set<String> = []
+    private var observed: Set<String> = []
+
+    mutating func enqueue(_ id: String, fromObserver: Bool, busy: Bool) {
+        if fromObserver { observed.insert(id) }
+        if busy { queued.insert(id) }
+    }
+
+    func hasObserver(_ id: String) -> Bool { observed.contains(id) }
+    mutating func takeRepeat(_ id: String) -> Bool { queued.remove(id) != nil }
+
+    mutating func finish(_ id: String) -> Bool {
+        queued.remove(id)
+        return observed.remove(id) != nil
+    }
+}
+
+struct ReportVersions {
+    enum Scope { case dashboard, sleep, vitals, analysis }
+    private var versions: [Scope: Int] = [:]
+    subscript(_ scope: Scope) -> Int { versions[scope, default: 0] }
+
+    mutating func refresh() {
+        for scope in [Scope.dashboard, .sleep, .vitals, .analysis] { versions[scope, default: 0] += 1 }
+    }
+
+    mutating func invalidate(_ id: String) {
+        if id == HealthMetric.sleep.id {
+            refresh()
+            return
+        }
+        versions[.dashboard, default: 0] += 1
+        let identifier = HKQuantityTypeIdentifier(rawValue: id)
+        let vitals: [HKQuantityTypeIdentifier] = [.heartRate, .heartRateVariabilitySDNN, .respiratoryRate,
+                                                 .oxygenSaturation, .appleSleepingWristTemperature]
+        let analysis: [HKQuantityTypeIdentifier] = [.heartRateVariabilitySDNN, .restingHeartRate, .timeInDaylight, .appleExerciseTime]
+        if vitals.contains(identifier) { versions[.vitals, default: 0] += 1 }
+        if analysis.contains(identifier) { versions[.analysis, default: 0] += 1 }
+    }
+}
+
+@MainActor
+@Observable
 final class HomeModel {
-    let manager = HealthKitManager()
+    private(set) var manager: HealthKitManager? = HealthKitManager()
     let log = DailyLog()
     let goals = GoalPreferences()
     private(set) var readings = TodayReadings()
-    private(set) var dashboardRevision = 0
+    private var reports = ReportVersions()
     private let cache = SampleCache()
     private let delivery = BackgroundDelivery()
     private static let observerKey = "WatchHealth.observersRequested"
-    private static let disableKey = "WatchHealth.pendingDeliveryDisable"
     private(set) var backgroundEnabled = UserDefaults.standard.bool(forKey: HomeModel.observerKey)
     private(set) var updatingDelivery = false
     private static let retryKey = "WatchHealth.pendingSyncs"
     @ObservationIgnored private var pending: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var queued: Set<String> = []
-    @ObservationIgnored private var observerWork: Set<String> = []
-    @ObservationIgnored private var refreshQueue = RefreshQueue()
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var signals = SyncSignals()
+    private let refreshes = RefreshCoordinator()
     private var failedSyncs = Set(UserDefaults.standard.stringArray(forKey: HomeModel.retryKey) ?? []) {
         didSet {
             if failedSyncs != oldValue {
@@ -43,12 +113,15 @@ final class HomeModel {
             }
         }
     }
-    private var deliveryUnavailable = UserDefaults.standard.bool(forKey: HomeModel.disableKey)
+    private var pendingDelivery = DeliveryRetry.load(enabled: UserDefaults.standard.bool(forKey: HomeModel.observerKey)) {
+        didSet { DeliveryRetry.save(pendingDelivery) }
+    }
+    private var deliveryUnavailable: Bool { pendingDelivery != nil }
     private(set) var generation = 0
     private var revisions: [String: Int] = [:]
     private(set) var access: HealthAccess = .checking
     var snapshots: [String: MetricSnapshot] { readings.snapshots }
-    private(set) var isRefreshing = false
+    var isRefreshing: Bool { refreshes.isRunning }
 
     var syncMessage: String? {
         if !failedSyncs.isEmpty { return "部分指标未能同步，请解锁设备后下拉重试。" }
@@ -68,46 +141,60 @@ final class HomeModel {
     }
 
     var authorization: AuthorizationState {
-        AuthorizationState(access: access, readableCount: readings.readableCount, isRefreshing: isRefreshing)
+        AuthorizationState(access: access, readableCount: readings.readableCount, isRefreshing: isRefreshing,
+                           hasPendingTypes: access == .requested && manager?.pendingReadIDs.isEmpty == false)
     }
 
     var needsAccessGuide: Bool { authorization.needsGuide }
 
     func setBackgroundEnabled(_ enabled: Bool) async {
         guard !updatingDelivery, let manager, !enabled || access == .requested else { return }
-        updatingDelivery = true
-        defer { updatingDelivery = false }
         backgroundEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.observerKey)
-        UserDefaults.standard.set(!enabled, forKey: Self.disableKey)
-        if enabled {
-            restoreObservers()
-            deliveryUnavailable = !(await delivery.enable(using: manager))
+        await updateDelivery(enabled ? .enable : .disable, using: manager)
+    }
+
+    private func updateDelivery(_ action: DeliveryRetry, using manager: HealthKitManager) async {
+        guard !updatingDelivery, backgroundEnabled == (action == .enable) else { return }
+        updatingDelivery = true
+        defer { updatingDelivery = false }
+        pendingDelivery = action
+        if action == .enable {
+            installObservers(using: manager)
+            if await delivery.enable(using: manager) { pendingDelivery = nil }
         } else {
-            deliveryUnavailable = !(await delivery.disable(using: manager))
-            UserDefaults.standard.set(deliveryUnavailable, forKey: Self.disableKey)
+            if await delivery.disable(using: manager) { pendingDelivery = nil }
         }
     }
 
     func restoreObservers() {
         guard let manager, backgroundEnabled else { return }
+        installObservers(using: manager)
+    }
+
+    private func installObservers(using manager: HealthKitManager) {
         delivery.install(using: manager, onFailure: { [weak self] metric in
-            self?.deliveryUnavailable = true
+            self?.pendingDelivery = .enable
             self?.failedSyncs.insert(metric.id)
         }) { [weak self] metric in
-            await self?.synchronize(metric, using: manager, fromObserver: true)
+            guard let self, let current = self.manager else { return }
+            await self.synchronize(metric, using: current, fromObserver: true)
         }
     }
 
     func retryPendingSyncs() async {
-        guard let manager else { return }
+        guard var manager else { return }
         guard backgroundEnabled else {
-            if deliveryUnavailable { await setBackgroundEnabled(false) }
+            if pendingDelivery == .disable { await updateDelivery(.disable, using: manager) }
             return
         }
         guard deliveryUnavailable || !failedSyncs.isEmpty else { return }
-        restoreObservers()
-        if deliveryUnavailable { await setBackgroundEnabled(true) }
+        if access != .requested {
+            let status = await manager.accessStatus()
+            guard backgroundEnabled, !Task.isCancelled, status.access == .requested else { return }
+            manager.pendingReadIDs = status.pending
+        }
+        if pendingDelivery == .enable { await updateDelivery(.enable, using: manager) }
         for metric in HealthMetric.all where failedSyncs.contains(metric.id) {
             guard backgroundEnabled else { return }
             await synchronize(metric, using: manager, fromObserver: true)
@@ -118,18 +205,19 @@ final class HomeModel {
         "\(metric.id):\(generation):\(revisions[metric.id, default: 0])"
     }
 
-    func reportRequest(active: Bool, at now: Date = Date(), calendar: Calendar = .current) -> ReportRequest? {
+    func reportRequest(active: Bool, at now: Date = Date(), calendar: Calendar = .current,
+                       scope: ReportVersions.Scope = .dashboard) -> ReportRequest? {
         ReportRequest(at: now, calendar: calendar, loadedDay: readings.day, access: access,
-                      active: active, revision: dashboardRevision)
+                      active: active, revision: reports[scope])
     }
 
     func loadDashboard() async {
         let now = Date()
         guard canPublish(generation, at: now), let manager, !Task.isCancelled else { return }
-        let revision = dashboardRevision
+        let revision = reports[.dashboard]
         let startedIn = generation
         let dashboard = await manager.dashboard(at: now)
-        guard !Task.isCancelled, revision == dashboardRevision, canPublish(startedIn) else { return }
+        guard !Task.isCancelled, revision == reports[.dashboard], canPublish(startedIn) else { return }
         readings.dashboard = dashboard
     }
 
@@ -141,19 +229,12 @@ final class HomeModel {
 
     func suspendReadings() {
         invalidateReadings()
-        cancelRefresh()
-    }
-
-    private func cancelRefresh() {
-        refreshQueue = RefreshQueue()
-        refreshTask?.cancel()
-        refreshTask = nil
+        refreshes.cancel()
         cancelForegroundSyncs()
-        isRefreshing = false
     }
 
     private func cancelForegroundSyncs() {
-        for (identifier, work) in pending where !observerWork.contains(identifier) { work.cancel() }
+        for (identifier, work) in pending where !signals.hasObserver(identifier) { work.cancel() }
     }
 
     private func invalidateReadings() {
@@ -170,34 +251,9 @@ final class HomeModel {
             access = .unavailable
             return
         }
-        refreshQueue.enqueue(requestAccess: requestAccess)
-        if let refreshTask {
-            cancelForegroundSyncs()
-            await waitForRefresh(refreshTask, version: generation)
-            return
-        }
-        isRefreshing = true
-        let work = Task<Void, Never> { @MainActor [self] in
-            while !Task.isCancelled, let intent = refreshQueue.take() {
-                await refreshAll(using: manager, requestAccess: intent == .requestAccess)
-            }
-            guard !Task.isCancelled else { return }
-            isRefreshing = false
-            refreshTask = nil
-        }
-        refreshTask = work
-        await waitForRefresh(work, version: generation)
-    }
-
-    private func waitForRefresh(_ work: Task<Void, Never>, version: Int) async {
-        await withTaskCancellationHandler {
-            await work.value
-        } onCancel: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == version, self.isRefreshing else { return }
-                self.cancelRefresh()
-                if self.access == .checking { self.access = .failed }
-            }
+        if isRefreshing { cancelForegroundSyncs() }
+        await refreshes.submit(requestAccess: requestAccess) { [self] request in
+            await refreshAll(using: manager, requestAccess: request)
         }
     }
 
@@ -205,26 +261,33 @@ final class HomeModel {
         readings.accepts(version, current: generation, access: access, today: DashboardDay(at: now))
     }
 
-    private func refreshAll(using manager: HealthKitManager, requestAccess: Bool) async {
+    private func refreshAll(using source: HealthKitManager, requestAccess: Bool) async {
         let startedIn = generation
         if !backgroundEnabled && deliveryUnavailable {
             await setBackgroundEnabled(false)
             guard startedIn == generation, !Task.isCancelled else { return }
         }
-        let status = await manager.accessStatus(requestAccess: requestAccess)
+        let status = await source.accessStatus(requestAccess: requestAccess)
         guard startedIn == generation, !Task.isCancelled else { return }
-        access = status
+        var manager = source
+        manager.pendingReadIDs = status.pending
+        self.manager = manager
+        access = status.access
         let now = Date()
         readings.prepare(for: DashboardDay(at: now), access: access)
-        guard access == .requested, refreshQueue.pending == nil else { return }
+        guard access == .requested, !refreshes.hasPending else { return }
 
         log.load(at: now)
-        dashboardRevision += 1
+        reports.refresh()
         if backgroundEnabled || UserDefaults.standard.object(forKey: Self.observerKey) == nil {
             await setBackgroundEnabled(true)
         }
         for metric in HealthMetric.all {
-            guard startedIn == generation, !Task.isCancelled, refreshQueue.pending == nil else { return }
+            guard startedIn == generation, !Task.isCancelled, !refreshes.hasPending else { return }
+            guard manager.canQuery(metric.sampleType) else {
+                readings.snapshots[metric.id] = MetricSnapshot(latest: .empty, today: .empty)
+                continue
+            }
             await synchronize(metric, using: manager, fromObserver: false)
         }
     }
@@ -233,66 +296,53 @@ final class HomeModel {
         while let cancelled = pending[metric.id], cancelled.isCancelled {
             await cancelled.value
         }
-        guard !Task.isCancelled else { return }
-        if fromObserver { observerWork.insert(metric.id) }
+        guard !Task.isCancelled, manager.canQuery(metric.sampleType) else { return }
+        signals.enqueue(metric.id, fromObserver: fromObserver, busy: pending[metric.id] != nil)
         if let work = pending[metric.id] {
-            queued.insert(metric.id)
             await work.value
             return
         }
         let work = Task<Void, Never> { @MainActor [self] in
-            var notifyDetails = fromObserver
             repeat {
                 guard !Task.isCancelled else { break }
-                await syncOnce(metric, using: manager, notifyDetails: notifyDetails)
-                notifyDetails = true
-            } while queued.remove(metric.id) != nil
-            queued.remove(metric.id)
-            observerWork.remove(metric.id)
+                await syncOnce(metric, using: manager)
+            } while signals.takeRepeat(metric.id)
+            let observed = signals.finish(metric.id)
+            if observed, !Task.isCancelled, canPublish(generation) { invalidateReports(for: metric) }
             pending[metric.id] = nil
         }
         pending[metric.id] = work
         await work.value
     }
 
-    private func syncOnce(_ metric: HealthMetric, using manager: HealthKitManager, notifyDetails: Bool) async {
+    private func syncOnce(_ metric: HealthMetric, using manager: HealthKitManager) async {
+        guard manager.canQuery(metric.sampleType) else { return }
         let startedIn = generation
         let now = Date()
         var snapshot: MetricSnapshot?
         if canPublish(startedIn, at: now) { snapshot = await manager.snapshot(for: metric, at: now) }
         guard !Task.isCancelled else { return }
-        var invalidated = false
         if let snapshot, canPublish(startedIn) {
-            invalidated = readings.replace(snapshot, for: metric.id)
-            if invalidated { invalidateReports(for: metric) }
+            if readings.replace(snapshot, for: metric.id) { invalidateReports(for: metric) }
         }
-        let changed: Bool
         do {
             if let snapshot, case .empty = snapshot.latest {
                 try await cache.discard(metric)
-                changed = true
             } else {
-                changed = try await cache.synchronize(metric, using: manager)
+                _ = try await cache.synchronize(metric, using: manager)
             }
-            if let snapshot, case .failed = snapshot.latest {
-                failedSyncs.insert(metric.id)
-            } else {
-                failedSyncs.remove(metric.id)
-            }
+            failedSyncs.remove(metric.id)
         } catch is CancellationError {
             if !Task.isCancelled { failedSyncs.insert(metric.id) }
             return
         } catch {
             guard !Task.isCancelled else { return }
-            changed = true
             failedSyncs.insert(metric.id)
         }
-        guard !Task.isCancelled, canPublish(startedIn) else { return }
-        if notifyDetails && changed && !invalidated { invalidateReports(for: metric) }
     }
 
     private func invalidateReports(for metric: HealthMetric) {
         revisions[metric.id, default: 0] += 1
-        dashboardRevision += 1
+        reports.invalidate(metric.id)
     }
 }

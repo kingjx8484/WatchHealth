@@ -53,8 +53,11 @@ struct NightReading: Sendable {
     let heartRate: Double?
     let seconds: TimeInterval?
     let restorativeShare: Double?
+    let isOngoing: Bool
 
-    init(hrv: Double? = nil, heartRate: Double? = nil, seconds: TimeInterval? = nil, restorativeShare: Double? = nil) {
+    init(hrv: Double? = nil, heartRate: Double? = nil, seconds: TimeInterval? = nil,
+         restorativeShare: Double? = nil, isOngoing: Bool = false) {
+        self.isOngoing = isOngoing
         self.hrv = DashboardMath.positive(hrv)
         self.heartRate = DashboardMath.positive(heartRate)
         self.seconds = DashboardMath.positive(seconds)
@@ -76,7 +79,7 @@ struct NightReading: Sendable {
             let restorative = night.duration(for: .asleepDeep) + night.duration(for: .asleepREM)
             return NightReading(
                 hrv: medians.0, heartRate: medians.1, seconds: seconds,
-                restorativeShare: seconds.map { restorative / $0 }
+                restorativeShare: seconds.map { restorative / $0 }, isOngoing: night.isOngoing
             )
         }
     }
@@ -108,6 +111,8 @@ struct RecoveryReport: Sendable {
     let baselineDays: Int
     let hrvBaseline: Double?
     let pulseBaseline: Double?
+    let sleepBaselineSeconds: TimeInterval?
+    let sleepDifferenceMinutes: Double?
     let hrvChange: Double?
     let pulseDifference: Double?
     let score: Int?
@@ -124,6 +129,12 @@ struct RecoveryReport: Sendable {
         baselineDays = variability.count
         hrvBaseline = DashboardMath.median(variability)
         pulseBaseline = DashboardMath.median(pulses)
+        sleepBaselineSeconds = DashboardMath.median(history.compactMap(\.seconds))
+        if let seconds = current.seconds, let baseline = sleepBaselineSeconds, !current.isOngoing {
+            sleepDifferenceMinutes = (seconds - baseline) / 60
+        } else {
+            sleepDifferenceMinutes = nil
+        }
         if let hrv = current.hrv, let baseline = DashboardMath.positive(hrvBaseline) {
             let change = (hrv - baseline) / baseline * 100
             hrvChange = change.isFinite ? change : nil
@@ -153,7 +164,7 @@ struct RecoveryReport: Sendable {
                 include(DashboardMath.fraction(share, of: 0.40) * 100, weight: 15)
             }
         }
-        score = weight > 0 ? Int(exactly: (weighted / weight).rounded()) : nil
+        score = weight > 0 && !current.isOngoing ? Int(exactly: (weighted / weight).rounded()) : nil
         isBuilding = baselineDays < Self.targetDays || pulses.count < Self.targetDays || weight < 100
     }
 }

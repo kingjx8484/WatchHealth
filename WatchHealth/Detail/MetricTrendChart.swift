@@ -23,39 +23,11 @@ struct MetricTrendChart: View {
             Text("\(caption)（\(trend.unit)）")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            Chart(trend.points) { point in
-                if showsBars {
-                    BarMark(
-                        x: .value("日期", point.day, unit: .day),
-                        y: .value("累计", point.value)
-                    )
-                    .foregroundStyle(.teal)
-                } else {
-                    if let minimum = point.minimum, let maximum = point.maximum {
-                        RuleMark(
-                            x: .value("日期", point.day, unit: .day),
-                            yStart: .value("最低", minimum), yEnd: .value("最高", maximum)
-                        )
-                        .lineStyle(StrokeStyle(lineWidth: 4, lineCap: .round))
-                        .foregroundStyle(Color.pink.opacity(0.35))
-                    }
-                    LineMark(
-                        x: .value("日期", point.day, unit: .day),
-                        y: .value("均值", point.value),
-                        series: .value("连续记录", point.series)
-                    )
-                    .foregroundStyle(.teal)
-                    PointMark(
-                        x: .value("日期", point.day, unit: .day),
-                        y: .value("均值", point.value)
-                    )
-                    .foregroundStyle(.teal)
-                }
-            }
+            Chart(trend.points) { point in marks(for: point) }
             .chartXScale(domain: trend.domain)
             .chartYScale(domain: .automatic(includesZero: showsBars))
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) {
+                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
                     AxisGridLine()
                     AxisValueLabel(format: .dateTime.month(.defaultDigits).day())
                 }
@@ -63,5 +35,25 @@ struct MetricTrendChart: View {
             .frame(height: 210)
         }
         .padding(.vertical, 8)
+    }
+
+    @ChartContentBuilder
+    private func marks(for point: MetricTrend.Point) -> some ChartContent {
+        let day = PlottableValue<Date>.value("日期", point.day, unit: .day)
+        if showsBars {
+            BarMark(x: day, y: .value("累计", point.value))
+                .foregroundStyle(Color.teal)
+        } else {
+            if let minimum = point.minimum, let maximum = point.maximum {
+                RuleMark(x: day, yStart: .value("最低", minimum), yEnd: .value("最高", maximum))
+                    .lineStyle(StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .foregroundStyle(Color.pink.opacity(0.35))
+            }
+            let average = PlottableValue<Double>.value("均值", point.value)
+            LineMark(x: day, y: average, series: .value("连续记录", point.series))
+                .foregroundStyle(Color.teal)
+            PointMark(x: day, y: average)
+                .foregroundStyle(Color.teal)
+        }
     }
 }

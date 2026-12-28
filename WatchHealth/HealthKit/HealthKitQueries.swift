@@ -51,8 +51,9 @@ extension HealthKitManager {
         earliestStartFirst: Bool = false
     ) async throws -> [HKSample] {
         try Task.checkCancellation()
-        let order = earliestStartFirst
-            ? SortDescriptor(\HKSample.startDate) : SortDescriptor(\HKSample.endDate, order: .reverse)
+        guard canQuery(type) else { return [] }
+        let order: SortDescriptor<HKSample> = earliestStartFirst
+            ? SortDescriptor(\.startDate, order: .forward) : SortDescriptor(\.endDate, order: .reverse)
         let query = HKSampleQueryDescriptor<HKSample>(
             predicates: [.sample(type: type, predicate: predicate)], sortDescriptors: [order], limit: limit
         )
@@ -61,6 +62,7 @@ extension HealthKitManager {
 
     func statistic(for type: HKQuantityType, in interval: DateInterval) async throws -> HKQuantity? {
         try Task.checkCancellation()
+        guard canQuery(type) else { return nil }
         let configuration = QuantityStatistics(type: type)
         let query = HKStatisticsQueryDescriptor(
             predicate: configuration.predicate(for: type, in: interval), options: configuration.options
@@ -70,12 +72,12 @@ extension HealthKitManager {
     }
 
     func dailyStatistics(
-        for type: HKQuantityType, in interval: DateInterval, configuration: QuantityStatistics
+        for type: HKQuantityType, in interval: DateInterval, configuration: QuantityStatistics, anchor: Date
     ) async throws -> HKStatisticsCollection {
         try Task.checkCancellation()
         let query = HKStatisticsCollectionQueryDescriptor(
             predicate: configuration.predicate(for: type, in: interval), options: configuration.options,
-            anchorDate: interval.start, intervalComponents: DateComponents(day: 1)
+            anchorDate: anchor, intervalComponents: DateComponents(day: 1)
         )
         return try await run(query)
     }

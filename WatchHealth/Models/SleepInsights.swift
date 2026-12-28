@@ -140,6 +140,14 @@ struct SleepStages: Sendable {
     let awakenings: Int
     let interruptedSeconds: TimeInterval
 
+    var startLabel: String { summary.clippedStart ? "统计起点" : "入睡" }
+    var endLabel: String { summary.clippedEnd ? "截至" : "醒来" }
+    var boundaryNote: String? {
+        if summary.isOngoing { return "睡眠仍在记录，时长仅统计到当前时间。" }
+        if summary.clippedStart || summary.clippedEnd { return "跨时段睡眠只显示本时段内的部分，截点不代表入睡或醒来。" }
+        return nil
+    }
+
     func tickOffset(_ index: Int, width: CGFloat) -> CGFloat? {
         guard ticks.indices.contains(index), ticks.count > 1, width.isFinite, width > 0 else { return nil }
         return width * (CGFloat(index) / CGFloat(ticks.count - 1))

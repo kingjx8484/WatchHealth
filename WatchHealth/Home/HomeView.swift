@@ -47,7 +47,7 @@ private struct MetricGrid: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            heading("身体指标", note: "最新采样 · 近 7 天趋势")
+            heading("身体指标", note: "最新采样 · 周趋势或参考刻度")
             grid(HealthMetric.bodyMetrics, bodyCards: true)
             heading("更多记录", note: "今日汇总自零点起算").padding(.top, 10)
             grid(HealthMetric.otherMetrics, bodyCards: false)
@@ -67,18 +67,20 @@ private struct MetricGrid: View {
     private func grid(_ metrics: [HealthMetric], bodyCards: Bool) -> some View {
         LazyVGrid(columns: columns, spacing: 12) {
             ForEach(metrics) { metric in
+                let pending = model.manager?.pendingReadIDs.contains(metric.id) == true
                 NavigationLink(value: DashboardRoute(metric: metric)) {
                     let snapshot = cards.readings.snapshots[metric.id]
-                    let placeholder = cards.metricPlaceholder(for: metric)
+                    let placeholder = pending ? "等待授权" : cards.metricPlaceholder(for: metric)
                     if bodyCards {
                         BodyMetricCard(metric: metric, snapshot: snapshot, history: cards.readings.dashboard?.history[metric.id],
-                                       placeholder: placeholder, canOpen: cards.access == .requested)
+                                       placeholder: placeholder, canOpen: cards.access == .requested && !pending,
+                                       historyMessage: pending ? nil : cards.historyMessage(for: metric))
                     } else {
-                        MetricCard(metric: metric, snapshot: snapshot, needsAccess: cards.access != .requested,
+                        MetricCard(metric: metric, snapshot: pending ? nil : snapshot, needsAccess: cards.access != .requested || pending,
                                    placeholder: placeholder)
                     }
                 }
-                .disabled(model.manager == nil || model.access != .requested)
+                .disabled(model.manager == nil || model.access != .requested || pending)
             }
         }
     }

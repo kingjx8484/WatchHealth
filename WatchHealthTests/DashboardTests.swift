@@ -4,6 +4,64 @@ import XCTest
 @testable import WatchHealth
 
 final class DashboardTests: XCTestCase {
+    func testSummaryMoveModeSelectsMatchingMeasurementAndGoal() {
+        let summary = HKActivitySummary()
+        summary.activeEnergyBurned = HKQuantity(unit: .kilocalorie(), doubleValue: 210)
+        summary.activeEnergyBurnedGoal = HKQuantity(unit: .kilocalorie(), doubleValue: 420)
+        summary.appleMoveTime = HKQuantity(unit: .minute(), doubleValue: 15)
+        summary.appleMoveTimeGoal = HKQuantity(unit: .minute(), doubleValue: 60)
+        summary.activityMoveMode = .appleMoveTime
+        let timed = ActivityReadings(summary: summary).rings(energy: 99, exercise: nil)
+        XCTAssertEqual(timed.moveTitle, "活动时间")
+        XCTAssertEqual(timed.moveUnit, "分钟")
+        XCTAssertEqual(timed.move.value, 15)
+        XCTAssertEqual(timed.move.goal, 60)
+        XCTAssertEqual(timed.move.fraction, 0.25)
+        summary.activityMoveMode = .activeEnergy
+        let energy = ActivityReadings(summary: summary).rings(energy: 99, exercise: nil)
+        XCTAssertEqual(energy.moveTitle, "活动能量")
+        XCTAssertEqual(energy.moveUnit, "千卡")
+        XCTAssertEqual(energy.move.value, 210)
+        XCTAssertEqual(energy.move.fraction, 0.5)
+        let missing = ActivityReadings(usesMoveTime: true).rings(energy: 210, exercise: nil)
+        XCTAssertNil(missing.move.value)
+        XCTAssertNil(missing.move.fraction)
+    }
+
+    func testActivityReferenceGoalsAreNotPresentedAsSystemMeasurements() {
+        let fallback = ActivityReadings(hours: 0).rings(energy: nil, exercise: 10)
+        XCTAssertEqual(MetricFormatter.activityGoal(fallback.move, unit: "千卡"), "千卡 · 目标 —")
+        XCTAssertTrue(MetricFormatter.activityGoal(fallback.exercise, unit: "分钟").contains("参考目标"))
+        XCTAssertTrue(MetricFormatter.activityGoal(fallback.stand, unit: "小时").contains("参考目标"))
+        let system = ActivityReadings(minutes: 10, minuteGoal: 30).rings(energy: nil, exercise: nil)
+        XCTAssertEqual(MetricFormatter.activityGoal(system.exercise, unit: "分钟"), "/ 30 分钟")
+        let timed = ActivityReadings(usesMoveTime: true, moveMinutes: 10).rings(energy: 300, exercise: nil)
+        XCTAssertNil(timed.move.fraction)
+        XCTAssertEqual(MetricFormatter.activityGoal(timed.move, unit: "分钟"), "分钟 · 目标 —")
+    }
+
+    func testStatisticsAnchorSkipsMissingMidnightAndWrongBucketFallsBackToOneLocalDay() throws {
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Santiago"))
+        let date = try XCTUnwrap(local.date(from: DateComponents(year: 2024, month: 9, day: 8, hour: 12)))
+        let first = try XCTUnwrap(local.dateInterval(of: .day, for: date))
+        XCTAssertEqual(local.component(.hour, from: first.start), 1)
+        XCTAssertEqual(first.duration, 23 * 3600)
+        for period in TrendPeriod.allCases {
+            let now = try XCTUnwrap(local.date(byAdding: .day, value: period.rawValue - 1, to: date))
+            let days = period.dates(endingAt: now, calendar: local)
+            XCTAssertEqual(days.first, first.start)
+            XCTAssertEqual(DailyBuckets.anchor(in: days, calendar: local), first.end)
+            XCTAssertNil(DailyBuckets.fallback(day: first.start, now: now, calendar: local, bucket: first))
+            let shifted = DateInterval(start: first.start, duration: 86400)
+            XCTAssertEqual(DailyBuckets.fallback(day: first.start, now: now, calendar: local, bucket: shifted), first)
+            let next = try XCTUnwrap(local.dateInterval(of: .day, for: first.end))
+            XCTAssertEqual(DailyBuckets.fallback(day: first.end, now: now, calendar: local, bucket: shifted), next)
+            let today = local.startOfDay(for: now)
+            XCTAssertEqual(DailyBuckets.fallback(day: today, now: now, calendar: local, bucket: shifted)?.end, now)
+        }
+    }
+
     func testChartPositionForFlatAndExtremeDomains() {
         let huge = Double.greatestFiniteMagnitude
         XCTAssertEqual(DashboardMath.position(0, in: (-huge)...huge), 0.5)
@@ -23,7 +81,7 @@ final class DashboardTests: XCTestCase {
         }
         let summary = ActivityReadings(calories: -1, minutes: .nan, hours: .infinity, calorieGoal: 0, minuteGoal: -5)
         let rings = summary.rings(energy: 125, exercise: 0)
-        XCTAssertEqual(rings.energy.fraction, 0.25)
+        XCTAssertEqual(rings.move.fraction, 0.25)
         XCTAssertEqual(rings.exercise.fraction, 0)
         XCTAssertNil(rings.stand.value)
         XCTAssertEqual(DashboardMath.fraction(.greatestFiniteMagnitude, of: .leastNonzeroMagnitude), 1)
@@ -110,14 +168,14 @@ final class DashboardTests: XCTestCase {
     func testRingsPreferSummaryAndFallBackPerField() {
         let summary = ActivityReadings(calories: 240, minutes: 0, hours: 6, calorieGoal: 600, minuteGoal: 45, hourGoal: 10)
         let rings = summary.rings(energy: 99, exercise: 10)
-        XCTAssertEqual(rings.energy.value, 240)
-        XCTAssertEqual(rings.energy.goal, 600)
+        XCTAssertEqual(rings.move.value, 240)
+        XCTAssertEqual(rings.move.goal, 600)
         XCTAssertEqual(rings.exercise.value, 0)
         XCTAssertEqual(rings.exercise.goal, 45)
         XCTAssertEqual(rings.stand.fraction, 0.6)
         let fallback = ActivityReadings(minuteGoal: 0, hourGoal: .nan).rings(energy: 120, exercise: 15)
-        XCTAssertEqual(fallback.energy.value, 120)
-        XCTAssertEqual(fallback.energy.goal, 500)
+        XCTAssertEqual(fallback.move.value, 120)
+        XCTAssertEqual(fallback.move.goal, 500)
         XCTAssertEqual(fallback.exercise.fraction, 0.5)
         XCTAssertEqual(fallback.stand.goal, 12)
         XCTAssertNil(fallback.stand.value)

@@ -19,7 +19,7 @@ struct SleepTimeline: View {
             }
             .chartYScale(domain: SleepSummary.stages.reversed().map { MetricFormatter.sleepStage($0) })
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) {
+                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
                     AxisGridLine()
                     AxisValueLabel(format: .dateTime.hour().minute())
                 }

@@ -83,10 +83,12 @@ enum OxygenUptakeBand: Int, CaseIterable {
 struct GoalProgress: Sendable {
     let value: Double?
     let goal: Double
+    let isReference: Bool
 
-    init(_ value: Double?, goal: Double) {
+    init(_ value: Double?, goal: Double, isReference: Bool = false) {
         self.value = DashboardMath.nonnegative(value)
         self.goal = goal
+        self.isReference = isReference
     }
 
     var fraction: Double? {
@@ -134,6 +136,16 @@ struct ActivityReadings: Sendable {
     var calorieGoal: Double?
     var minuteGoal: Double?
     var hourGoal: Double?
+    var usesMoveTime = false
+    var moveMinutes: Double?
+    var moveMinuteGoal: Double?
+    var standFromSamples = false
+    var failed = false
+
+    var readableTypeCount: Int {
+        let summary = calories != nil || minutes != nil || moveMinutes != nil || (hours != nil && !standFromSamples)
+        return (summary ? 1 : 0) + (standFromSamples && hours != nil ? 1 : 0)
+    }
 
     static func stoodHours(_ samples: [(date: Date, stood: Bool)], calendar: Calendar) -> Double? {
         guard !samples.isEmpty else { return nil }
@@ -142,27 +154,41 @@ struct ActivityReadings: Sendable {
     }
 
     func rings(energy: Double?, exercise: Double?) -> ActivityRings {
-        ActivityRings(
-            energy: GoalProgress(DashboardMath.nonnegative(calories) ?? energy, goal: DashboardMath.positive(calorieGoal) ?? 500),
-            exercise: GoalProgress(DashboardMath.nonnegative(minutes) ?? exercise, goal: DashboardMath.positive(minuteGoal) ?? 30),
-            stand: GoalProgress(hours, goal: DashboardMath.positive(hourGoal) ?? 12)
+        func progress(_ value: Double?, goal: Double?, fallback: Double) -> GoalProgress {
+            if let goal = DashboardMath.positive(goal) { return GoalProgress(value, goal: goal) }
+            return GoalProgress(value, goal: fallback, isReference: true)
+        }
+        let move = usesMoveTime
+            ? GoalProgress(moveMinutes, goal: DashboardMath.positive(moveMinuteGoal) ?? 0)
+            : progress(DashboardMath.nonnegative(calories) ?? energy, goal: calorieGoal, fallback: 500)
+        return ActivityRings(
+            move: move, usesMoveTime: usesMoveTime,
+            exercise: progress(DashboardMath.nonnegative(minutes) ?? exercise, goal: minuteGoal, fallback: 30),
+            stand: progress(hours, goal: hourGoal, fallback: 12)
         )
     }
 }
 
 struct ActivityRings: Sendable {
-    let energy: GoalProgress
+    let move: GoalProgress
+    let usesMoveTime: Bool
     let exercise: GoalProgress
     let stand: GoalProgress
+
+    var moveTitle: String { usesMoveTime ? "活动时间" : "活动能量" }
+    var moveUnit: String { usesMoveTime ? "分钟" : "千卡" }
 }
 
 struct Dashboard: Sendable {
     var recovery = RecoveryReport()
     var history: [String: MetricHistory] = [:]
     var activity = ActivityReadings()
+    var failedHistory: Set<String> = []
+    var failedRecovery: Set<String> = []
 
     func state(restingRate: Double?) -> DailyState? {
-        DailyState(hrvChange: recovery.hrvChange, restingRate: restingRate,
+        guard !recovery.night.isOngoing else { return nil }
+        return DailyState(hrvChange: recovery.hrvChange, restingRate: restingRate,
                    baseline: history[HKQuantityTypeIdentifier.restingHeartRate.rawValue]?.baseline)
     }
 }

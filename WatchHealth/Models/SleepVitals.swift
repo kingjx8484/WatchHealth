@@ -75,6 +75,7 @@ struct VitalComparison: Sendable {
 struct SleepVitals: Sendable {
     enum Conclusion: Equatable, Sendable { case stable, deviation, insufficient }
     let comparisons: [SleepVital: VitalComparison]
+    private(set) var failed: Set<SleepVital> = []
 
     var conclusion: Conclusion {
         let statuses = comparisons.values.compactMap(\.status)
@@ -91,6 +92,11 @@ struct SleepVitals: Sendable {
         }
         comparisons = results
     }
+
+    init(newestFirst nights: [SleepSummary], results: [SleepVital: QueryResult<[TimedReading]>]) {
+        self.init(newestFirst: nights, samples: results.compactMapValues(\.payload))
+        failed = Set(results.filter { $0.value.didFail }.keys)
+    }
 }
 
 struct SleepData: Sendable {
@@ -98,22 +104,23 @@ struct SleepData: Sendable {
     let stages: SleepStages?
     let hasUnstagedSleep: Bool
     let debtDurations: [TimeInterval?]
-    let vitals: SleepVitals
+    let vitalNights: [SleepSummary]
 
-    init(summaries: [SleepSummary], mode: SleepMode = .night, vitals: SleepVitals = SleepVitals()) {
+    init(summaries: [SleepSummary], mode: SleepMode = .night) {
         self.mode = mode
         stages = SleepStages(newestFirst: summaries)
         hasUnstagedSleep = summaries.first?.hasUnstagedSleep == true
-        debtDurations = mode == .night ? summaries.prefix(7).map(\.recordedSleepDuration) : []
-        self.vitals = vitals
+        debtDurations = mode == .night ? summaries.prefix(7).map { $0.isOngoing ? nil : $0.recordedSleepDuration } : []
+        vitalNights = mode == .night && stages != nil ? summaries : []
     }
 
     func score(goal: SleepGoal, calendar: Calendar) -> SleepScore? {
-        guard mode == .night, let stages else { return nil }
+        guard mode == .night, let stages, !stages.summary.isOngoing else { return nil }
         return SleepScore(stages: stages, goal: goal, calendar: calendar)
     }
 
     func debt(goal: SleepGoal) -> SleepDebt? {
-        SleepDebt(newestFirst: debtDurations, goal: goal)
+        guard stages?.summary.isOngoing != true else { return nil }
+        return SleepDebt(newestFirst: debtDurations, goal: goal)
     }
 }

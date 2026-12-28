@@ -22,8 +22,7 @@ struct TodayReadings {
 
     var readableCount: Int {
         let count = snapshots.values.filter(\.hasReadableData).count
-        guard count == 0, let activity = dashboard?.activity else { return count }
-        return [activity.hours, activity.minutes, activity.calories].contains(where: { $0 != nil }) ? 1 : 0
+        return count + (dashboard?.activity.readableTypeCount ?? 0)
     }
 
     mutating func replace(_ snapshot: MetricSnapshot, for identifier: String) -> Bool {
@@ -62,7 +61,7 @@ struct TodayCards {
         let activity = dashboard.activity.rings(energy: visible.today(.activeEnergyBurned), exercise: exercise)
         rings = activity
         habits = DailyHabits(sleepSeconds: report.night.seconds, steps: visible.today(.stepCount),
-                             daylight: visible.today(.timeInDaylight), exercise: exercise ?? activity.exercise.value,
+                             daylight: visible.today(.timeInDaylight), exercise: activity.exercise.value,
                              breaths: counts.breaths, goals: goals.habits)
     }
 
@@ -77,11 +76,26 @@ struct TodayCards {
     }
 
     var dashboardMessage: String? {
-        accessMessage ?? (readings.dashboard == nil ? "正在读取…" : nil)
+        if let accessMessage { return accessMessage }
+        guard let dashboard = readings.dashboard else { return "正在读取…" }
+        return dashboard.failedRecovery.contains(HealthMetric.sleep.id) ? "睡眠分期读取失败，请下拉重试。" : nil
+    }
+
+    private func failedNight(_ identifier: HKQuantityTypeIdentifier) -> Bool {
+        readings.dashboard?.failedRecovery.contains(identifier.rawValue) == true
+    }
+
+    func historyMessage(for metric: HealthMetric) -> String? {
+        guard metric.id != HKQuantityTypeIdentifier.vo2Max.rawValue, access == .requested else { return nil }
+        guard let dashboard = readings.dashboard else { return "正在读取趋势…" }
+        if dashboard.failedHistory.contains(metric.id) { return "趋势读取失败，请下拉重试" }
+        if metric.id == HKQuantityTypeIdentifier.oxygenSaturation.rawValue { return nil }
+        return dashboard.history[metric.id]?.hasWeekData == true ? nil : "近 7 天暂无记录"
     }
 
     var baselineMessage: String {
         if let dashboardMessage { return dashboardMessage }
+        if failedNight(.heartRateVariabilitySDNN) { return "夜间心率变异性读取失败，请下拉重试。" }
         guard report.baselineDays > 0 else { return "暂无夜间心率变异性记录" }
         return "已有 \(report.baselineDays) 天记录 / \(RecoveryReport.targetDays) 天"
     }
@@ -92,17 +106,23 @@ struct TodayCards {
 
     var recoveryMessage: String {
         if let dashboardMessage { return dashboardMessage }
+        if report.night.isOngoing { return "睡眠仍在记录，结束后再评估恢复情况。" }
+        if report.score != nil, readings.dashboard?.failedRecovery.isEmpty == false {
+            return "部分夜间指标读取失败，分数仅按可用项估算，请下拉重试。"
+        }
         if let level = report.level { return level.message }
         return report.night.hrv == nil && report.night.heartRate == nil
             ? "昨夜暂无可读的睡眠分期。" : "还需要更多夜间记录来估算恢复分。"
     }
 
     var hrvCaption: String {
+        if failedNight(.heartRateVariabilitySDNN) { return "读取失败，请下拉重试" }
         guard report.night.hrv != nil else { return dashboardMessage ?? "暂无夜间记录" }
         return report.hrvChange == nil ? "基线建立中" : MetricFormatter.change(report.hrvChange, unit: "%")
     }
 
     var pulseCaption: String {
+        if failedNight(.heartRate) { return "读取失败，请下拉重试" }
         guard report.night.heartRate != nil else { return dashboardMessage ?? "暂无睡眠心率" }
         return report.pulseDifference == nil ? "基线建立中" : MetricFormatter.change(report.pulseDifference, unit: "次/分")
     }
@@ -112,9 +132,20 @@ struct TodayCards {
         return "深睡和快速眼动 \(MetricFormatter.number(share * 100))%"
     }
 
+    var sleepComparison: String? {
+        guard report.night.seconds != nil else { return nil }
+        if report.night.isOngoing { return "截至目前" }
+        guard let difference = report.sleepDifferenceMinutes else { return "时长基线建立中" }
+        return MetricFormatter.change(difference, unit: "分钟")
+    }
+
     var stateMessage: String {
         if let state { return state.message }
         if let dashboardMessage { return dashboardMessage }
+        if report.night.isOngoing { return "等待本次睡眠记录结束。" }
+        let resting = HKQuantityTypeIdentifier.restingHeartRate.rawValue
+        if failedNight(.heartRateVariabilitySDNN) || readings.dashboard?.failedHistory.contains(resting) == true
+            || readings.snapshots[resting]?.today.didFail == true { return "状态指标读取失败，请下拉重试。" }
         if report.hrvChange == nil { return "等待夜间心率变异性和个人基线。" }
         if DashboardMath.positive(readings.today(.restingHeartRate)) == nil { return "今天暂无可读的静息心率。" }
         return "静息心率记录不足，暂时无法评估状态。"
@@ -123,6 +154,11 @@ struct TodayCards {
     var habitNote: String? {
         if access == .needsRequest { return "授权后可读取前四项，慢呼吸可先打卡。" }
         if let accessMessage { return accessMessage }
+        let metrics: [HKQuantityTypeIdentifier] = [.stepCount, .timeInDaylight, .appleExerciseTime]
+        if readings.dashboard?.failedRecovery.contains(HealthMetric.sleep.id) == true ||
+            metrics.contains(where: { readings.snapshots[$0.rawValue]?.today.didFail == true }) {
+            return "部分习惯读取失败，请下拉重试。"
+        }
         let goals = [habits.sleep, habits.steps, habits.daylight, habits.exercise]
         if goals.allSatisfy({ $0.value == nil }) {
             return refreshing || readings.dashboard == nil ? "正在读取今日习惯…" : "暂无可读的健康记录，慢呼吸可单独打卡。"
@@ -132,7 +168,8 @@ struct TodayCards {
 
     var activityNote: String? {
         if let accessMessage { return accessMessage }
-        let values = [rings.energy.value, rings.exercise.value, rings.stand.value]
+        if readings.dashboard?.activity.failed == true { return "部分活动读取失败，请解锁后下拉重试。" }
+        let values = [rings.move.value, rings.exercise.value, rings.stand.value]
         if values.allSatisfy({ $0 == nil }) {
             return refreshing || readings.dashboard == nil ? "正在读取今日活动…" : "今天暂无可读的活动记录。"
         }

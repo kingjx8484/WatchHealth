@@ -1,6 +1,21 @@
 import Foundation
 import HealthKit
 
+enum DeliveryRetry: String {
+    case enable = "WatchHealth.pendingDeliveryEnable"
+    case disable = "WatchHealth.pendingDeliveryDisable"
+
+    static func load(enabled: Bool, from defaults: UserDefaults = .standard) -> Self? {
+        let action: Self = enabled ? .enable : .disable
+        return defaults.bool(forKey: action.rawValue) ? action : nil
+    }
+
+    static func save(_ action: Self?, in defaults: UserDefaults = .standard) {
+        defaults.set(action == .enable, forKey: Self.enable.rawValue)
+        defaults.set(action == .disable, forKey: Self.disable.rawValue)
+    }
+}
+
 @MainActor
 final class BackgroundDelivery {
     private let metrics: [HealthMetric] = {
@@ -19,7 +34,7 @@ final class BackgroundDelivery {
         onFailure: @escaping @MainActor @Sendable (HealthMetric) -> Void,
         onUpdate: @escaping @MainActor @Sendable (HealthMetric) async -> Void
     ) {
-        for metric in metrics where observers[metric.id] == nil {
+        for metric in metrics where observers[metric.id] == nil && manager.canQuery(metric.sampleType) {
             let query = HKObserverQuery(sampleType: metric.sampleType, predicate: nil) { [weak self] query, complete, error in
                 Task { @MainActor [weak self] in
                     defer { complete() }
@@ -40,7 +55,7 @@ final class BackgroundDelivery {
     }
 
     func enable(using manager: HealthKitManager) async -> Bool {
-        for metric in metrics where !enabled.contains(metric.id) {
+        for metric in metrics where !enabled.contains(metric.id) && manager.canQuery(metric.sampleType) {
             guard let observer = observers[metric.id] else { continue }
             do {
                 try await manager.store.enableBackgroundDelivery(for: metric.sampleType, frequency: .immediate)

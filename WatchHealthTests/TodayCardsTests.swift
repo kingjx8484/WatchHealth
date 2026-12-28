@@ -49,6 +49,84 @@ final class TodayCardsTests: XCTestCase {
         XCTAssertEqual(adjusted.report.score, cards(data).report.score)
     }
 
+    func testSleepComparisonUsesPrior28SlotsNotTheGoalOrCurrentNight() {
+        let today = NightReading(seconds: 8 * 3600, restorativeShare: 0.25)
+        let missing = Array(repeating: NightReading(), count: 26)
+        let history = [NightReading(seconds: 6 * 3600)] + missing + [NightReading(seconds: 7 * 3600)]
+        let report = RecoveryReport(newestFirst: [today] + history + [NightReading(seconds: 12 * 3600)])
+        XCTAssertEqual(report.sleepBaselineSeconds, 23_400)
+        XCTAssertEqual(report.sleepDifferenceMinutes, 90)
+        let view = cards(readings(Dashboard(recovery: report)))
+        XCTAssertEqual(view.sleepComparison, "较基线 +90分钟")
+        XCTAssertEqual(view.sleepCaption, "深睡和快速眼动 25%")
+        XCTAssertNil(cards(readings()).sleepComparison)
+        let only = cards(readings(Dashboard(recovery: RecoveryReport(newestFirst: [today]))))
+        XCTAssertEqual(only.sleepComparison, "时长基线建立中")
+        let full = RecoveryReport(newestFirst: [today] + Array(repeating: NightReading(seconds: 9 * 3600), count: 28))
+        XCTAssertEqual(full.sleepDifferenceMinutes, -60)
+    }
+
+    func testExerciseUsesOneReadingButRetainsSeparateGoals() {
+        for old in [0.0, 10] {
+            var data = readings(Dashboard(activity: ActivityReadings(minutes: 40, minuteGoal: 50)))
+            data.snapshots[HKQuantityTypeIdentifier.appleExerciseTime.rawValue] = quantity(old, .minutes)
+            let view = cards(data)
+            XCTAssertEqual(view.habits.exercise.value, 40)
+            XCTAssertEqual(view.habits.exercise.value, view.rings.exercise.value)
+            XCTAssertTrue(view.habits.exercise.achieved)
+            XCTAssertFalse(view.rings.exercise.achieved)
+            data.dashboard?.activity.minutes = nil
+            XCTAssertEqual(cards(data).habits.exercise.value, old)
+            XCTAssertEqual(cards(data).rings.exercise.value, old)
+        }
+    }
+
+    func testActivitySummaryAndStandSamplesCountSeparatelyFromSnapshots() {
+        var data = readings(Dashboard(activity: ActivityReadings(hours: 0, standFromSamples: true)))
+        data.snapshots[HKQuantityTypeIdentifier.heartRate.rawValue] = quantity(62, .perMinute)
+        XCTAssertEqual(data.readableCount, 2)
+        data.dashboard?.activity.minutes = 10
+        XCTAssertEqual(data.readableCount, 3)
+        data.dashboard?.activity.standFromSamples = false
+        XCTAssertEqual(data.readableCount, 2)
+        data.dashboard?.activity = ActivityReadings()
+        XCTAssertEqual(data.readableCount, 1)
+    }
+
+    func testDashboardDistinguishesLoadingFailureAndEmptyHistory() throws {
+        let identifier = HKQuantityTypeIdentifier.heartRateVariabilitySDNN.rawValue
+        let metric = try XCTUnwrap(HealthMetric.bodyMetrics.first { $0.id == identifier })
+        XCTAssertEqual(cards(readings(nil)).historyMessage(for: metric), "正在读取趋势…")
+        XCTAssertEqual(cards(readings()).historyMessage(for: metric), "近 7 天暂无记录")
+        let night = NightReading(seconds: 25200, restorativeShare: 0.25)
+        var data = readings(Dashboard(recovery: RecoveryReport(newestFirst: [night]),
+                                      failedHistory: [identifier], failedRecovery: [identifier]))
+        let view = cards(data)
+        XCTAssertTrue(view.historyMessage(for: metric)?.contains("失败") == true)
+        XCTAssertTrue(view.hrvCaption.contains("失败"))
+        XCTAssertTrue(view.recoveryMessage.contains("可用项"))
+        XCTAssertNotNil(view.report.score)
+        data.dashboard = Dashboard(failedRecovery: [HealthMetric.sleep.id])
+        XCTAssertTrue(cards(data).recoveryMessage.contains("失败"))
+        data.dashboard = Dashboard(activity: ActivityReadings(failed: true))
+        data.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = MetricSnapshot(latest: .empty, today: .failed)
+        XCTAssertTrue(cards(data).habitNote?.contains("失败") == true)
+        XCTAssertTrue(cards(data).activityNote?.contains("失败") == true)
+        for type in [HKQuantityTypeIdentifier.vo2Max, .oxygenSaturation] {
+            let scale = try XCTUnwrap(HealthMetric.bodyMetrics.first { $0.id == type.rawValue })
+            XCTAssertNil(cards(readings()).historyMessage(for: scale))
+        }
+    }
+
+    func testPositiveSleepDoesNotRoundToZeroHours() {
+        XCTAssertEqual(MetricFormatter.sleepHours(2.0 / 60, digits: 1), "不足0.1")
+        XCTAssertEqual(MetricFormatter.sleepHours(10.0 / 3600, digits: 2), "不足0.01")
+        XCTAssertEqual(MetricFormatter.sleepHours(7.5, digits: 2), "7.5")
+        XCTAssertEqual(MetricFormatter.sleepHours(nil, digits: 1), "—")
+        XCTAssertEqual(MetricFormatter.progressValue(GoalProgress(0, goal: 30)), "0")
+        XCTAssertEqual(MetricFormatter.progressValue(GoalProgress(6.99, goal: 7), digits: 1), "不足7")
+    }
+
     func testBlockedAccessHidesEvenPreviouslyLoadedHealthDataButKeepsCheckIns() {
         let data = populated()
         let counts = CheckIns(cups: 1, breaths: 1)
@@ -57,7 +135,7 @@ final class TodayCardsTests: XCTestCase {
             XCTAssertNil(view.report.score)
             XCTAssertEqual(view.report.baselineDays, 0)
             XCTAssertNil(view.state)
-            XCTAssertNil(view.rings.energy.value)
+            XCTAssertNil(view.rings.move.value)
             XCTAssertNil(view.habits.steps.value)
             XCTAssertEqual(view.habits.completed, 1)
             XCTAssertTrue(view.readings.snapshots.isEmpty)
@@ -119,7 +197,7 @@ final class TodayCardsTests: XCTestCase {
         XCTAssertNil(view.habits.daylight.fraction)
         XCTAssertEqual(view.habits.exercise.value, 35)
         XCTAssertEqual(view.habits.completed, 1)
-        XCTAssertEqual(view.rings.energy.value, 100)
+        XCTAssertEqual(view.rings.move.value, 100)
         XCTAssertNil(view.rings.stand.value)
         XCTAssertNotNil(view.habitNote)
         XCTAssertNotNil(view.activityNote)
@@ -200,7 +278,7 @@ final class TodayCardsTests: XCTestCase {
         for missing in [MetricSnapshot(latest: .empty, today: .empty), MetricSnapshot(latest: .failed, today: .failed)] {
             var data = populated()
             let steps = HKQuantityTypeIdentifier.stepCount.rawValue
-            XCTAssertEqual(data.readableCount, 3)
+            XCTAssertEqual(data.readableCount, 4)
             XCTAssertTrue(data.replace(missing, for: steps))
             XCTAssertNil(data.dashboard)
             XCTAssertNil(cards(data).report.score)
@@ -238,7 +316,7 @@ final class TodayCardsTests: XCTestCase {
         let pending = TodayCards(readings: data, day: other, access: .requested, refreshing: true, counts: CheckIns())
         XCTAssertNil(pending.report.score)
         XCTAssertNil(pending.habits.steps.value)
-        XCTAssertNil(pending.rings.energy.value)
+        XCTAssertNil(pending.rings.move.value)
         data.prepare(for: other, access: .requested)
         XCTAssertEqual(data.day, other)
         XCTAssertNil(data.dashboard)

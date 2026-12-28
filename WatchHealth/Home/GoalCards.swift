@@ -27,7 +27,9 @@ struct HabitsCard: View {
     }
 
     private func habit(_ title: String, symbol: String, progress: GoalProgress, color: Color, unit: String) -> some View {
-        let value = MetricFormatter.progressValue(progress, digits: unit == "小时" ? 1 : 0)
+        let value = unit == "小时" && !progress.achieved && (progress.value ?? 0) < 0.1
+            ? MetricFormatter.sleepHours(progress.value, digits: 1)
+            : MetricFormatter.progressValue(progress, digits: unit == "小时" ? 1 : 0)
         let goal = MetricFormatter.number(progress.goal, digits: unit == "小时" ? 1 : 0)
         return VStack(spacing: 5) {
             ZStack {
@@ -58,7 +60,7 @@ struct ActivityCard: View {
                 let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(spacing: 20))
                 layout {
                     ZStack {
-                        ProgressRing(fraction: rings.energy.fraction, color: HealthStyle.rose, width: 12)
+                        ProgressRing(fraction: rings.move.fraction, color: HealthStyle.rose, width: 12)
                         ProgressRing(fraction: rings.exercise.fraction, color: HealthStyle.green, width: 12).padding(16)
                         ProgressRing(fraction: rings.stand.fraction, color: HealthStyle.aqua, width: 12).padding(32)
                         Image(systemName: "figure.walk").font(.title3.bold()).foregroundStyle(HealthStyle.ink)
@@ -66,7 +68,7 @@ struct ActivityCard: View {
                     }
                     .aspectRatio(1, contentMode: .fit).frame(minWidth: 108, idealWidth: 132, maxWidth: 156)
                     VStack(alignment: .leading, spacing: 10) {
-                        reading("活动能量", progress: rings.energy, unit: "千卡", color: HealthStyle.rose)
+                        reading(rings.moveTitle, progress: rings.move, unit: rings.moveUnit, color: HealthStyle.rose)
                         reading("锻炼", progress: rings.exercise, unit: "分钟", color: HealthStyle.green)
                         reading("站立", progress: rings.stand, unit: "小时", color: HealthStyle.aqua)
                     }
@@ -83,7 +85,7 @@ struct ActivityCard: View {
                 Circle().fill(color).frame(width: 7, height: 7)
                 Text(title).font(.caption.weight(.medium)).foregroundStyle(HealthStyle.muted)
             }
-            ReadingLine(value: MetricFormatter.progressValue(progress), unit: "/ \(MetricFormatter.number(progress.goal)) \(unit)",
+            ReadingLine(value: MetricFormatter.progressValue(progress), unit: MetricFormatter.activityGoal(progress, unit: unit),
                         font: .system(.title3, design: .rounded, weight: .bold))
         }
         .accessibilityElement(children: .combine)

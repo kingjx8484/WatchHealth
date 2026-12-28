@@ -4,9 +4,10 @@ struct AuthorizationState: Equatable {
     let access: HealthAccess
     let readableCount: Int
     let isRefreshing: Bool
+    var hasPendingTypes = false
 
     var connected: Bool { access == .requested && readableCount > 0 }
-    var needsGuide: Bool { access != .requested || (!isRefreshing && !connected) }
+    var needsGuide: Bool { hasPendingTypes || access != .requested || (!isRefreshing && !connected) }
     var canRequest: Bool { !isRefreshing && (access == .needsRequest || access == .failed || access == .requested) }
 
     var status: String {
@@ -15,6 +16,7 @@ struct AuthorizationState: Equatable {
         case .unavailable: return "设备不支持"
         case .needsRequest: return "待授权"
         case .requested:
+            if hasPendingTypes { return "部分待授权" }
             if connected { return "已连接" }
             return isRefreshing ? "读取中" : "暂无可读记录"
         case .failed: return "检查失败"
@@ -27,7 +29,8 @@ struct AuthorizationState: Equatable {
         case .unavailable: return "此设备无法访问健康数据。喝水和慢呼吸仍可在本机记录。"
         case .needsRequest: return "选择允许读取的指标。应用不会向“健康”写入或修改数据。"
         case .requested:
-            if connected { return "本次读到 \(readableCount) 项指标，不代表已获全部读取权限。未显示的项目可能尚未同步或未开放读取。" }
+            if hasPendingTypes { return "有项目尚待确认，已询问过的项目仍可读取。可继续选择允许读取的项目。" }
+            if connected { return "本次读到 \(readableCount) 种健康记录，不代表已获全部读取权限。未显示的项目可能尚未同步或未开放读取。" }
             return isRefreshing ? "正在从“健康”读取记录。" : "未读到记录。系统不会区分没有数据和没有读取权限。"
         case .failed: return "暂时无法检查权限，请解锁设备后重试。"
         }
@@ -53,7 +56,9 @@ struct AuthorizationCard: View {
                     }
                 }
                 Text(state.message).font(.subheadline).foregroundStyle(HealthStyle.muted)
-                if state.connected {
+                if state.hasPendingTypes {
+                    requestButton
+                } else if state.connected {
                     DisclosureGroup("管理读取权限", isExpanded: $expanded) {
                         management.padding(.top, 8)
                     }
@@ -78,7 +83,7 @@ struct AuthorizationCard: View {
 
     private var requestButton: some View {
         Button(action: onAction) {
-            Text(state.access == .requested ? "重新检查读取权限" : "请求读取授权")
+            Text(state.access == .requested && !state.hasPendingTypes ? "重新检查读取权限" : "请求读取授权")
                 .font(.subheadline.bold()).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 32)
         }
         .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)

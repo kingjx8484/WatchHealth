@@ -38,7 +38,7 @@ private extension AnalysisMetric {
     }
 
     func number(_ value: Double?) -> String {
-        MetricFormatter.number(value, digits: self == .sleep ? 2 : 1)
+        self == .sleep ? MetricFormatter.sleepHours(value, digits: 2) : MetricFormatter.number(value, digits: 1)
     }
 }
 
@@ -54,7 +54,7 @@ struct AnalysisPage: View {
 
     var body: some View {
         let now = Date()
-        let request = home.reportRequest(active: scenePhase == .active, at: now)
+        let request = home.reportRequest(active: scenePhase == .active, at: now, scope: .analysis)
         let history = loaded?.request == request ? loaded?.history : nil
         let days = history?.dates(in: period) ?? period.dates(endingAt: now, calendar: .current)
         let series = history.map { selection.series(in: $0) } ?? AnalysisSeries(metric: metric, days: days, values: [:])
@@ -84,7 +84,7 @@ struct AnalysisPage: View {
                 return
             }
             let result = await manager.analysisHistory(at: Date(), calendar: request.calendar)
-            guard !Task.isCancelled, request == home.reportRequest(active: scenePhase == .active) else { return }
+            guard !Task.isCancelled, request == home.reportRequest(active: scenePhase == .active, scope: .analysis) else { return }
             loaded = (request, result)
         }
     }
@@ -238,18 +238,7 @@ private struct AnalysisTrendCard: View {
         Chart {
             RuleMark(y: .value("中位数", median))
                 .lineStyle(StrokeStyle(lineWidth: 1.3, dash: [5, 4])).foregroundStyle(metric.color.opacity(0.65))
-            ForEach(series.points) { point in
-                AreaMark(x: .value("日期", point.day), yStart: .value("下界", series.verticalDomain.lowerBound),
-                         yEnd: .value(metric.rawValue, point.value), series: .value("连续记录", point.series))
-                    .foregroundStyle(LinearGradient(colors: [metric.color.opacity(0.3), metric.color.opacity(0.015)],
-                                                    startPoint: .top, endPoint: .bottom))
-                LineMark(x: .value("日期", point.day), y: .value(metric.rawValue, point.value),
-                         series: .value("连续记录", point.series))
-                    .lineStyle(StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
-                    .foregroundStyle(metric.color)
-                PointMark(x: .value("日期", point.day), y: .value(metric.rawValue, point.value))
-                    .symbolSize(days.count == 7 ? 45 : 24).foregroundStyle(metric.color)
-            }
+            ForEach(series.points) { point in marks(for: point) }
         }
         .chartXScale(domain: domain, range: .plotDimension(startPadding: 12, endPadding: 12))
         .chartYScale(domain: series.verticalDomain, range: .plotDimension(startPadding: 5, endPadding: 5))
@@ -259,11 +248,26 @@ private struct AnalysisTrendCard: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in
                 AxisGridLine().foregroundStyle(HealthStyle.track)
                 AxisValueLabel()
             }
         }
         .chartLegend(.hidden).frame(height: 200)
+    }
+
+    @ChartContentBuilder
+    private func marks(for point: MetricTrend.Point) -> some ChartContent {
+        let day = PlottableValue<Date>.value("日期", point.day)
+        let reading = PlottableValue<Double>.value(metric.rawValue, point.value)
+        let segment = PlottableValue<Int>.value("连续记录", point.series)
+        AreaMark(x: day, yStart: .value("下界", series.verticalDomain.lowerBound), yEnd: reading, series: segment)
+            .foregroundStyle(LinearGradient(colors: [metric.color.opacity(0.3), metric.color.opacity(0.015)],
+                                            startPoint: .top, endPoint: .bottom))
+        LineMark(x: day, y: reading, series: segment)
+            .lineStyle(StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
+            .foregroundStyle(metric.color)
+        PointMark(x: day, y: reading)
+            .symbolSize(days.count == 7 ? 45 : 24).foregroundStyle(metric.color)
     }
 }

@@ -25,6 +25,20 @@ enum MetricFormatter {
         return text
     }
 
+    static func sleepHours(_ hours: Double?, digits: Int) -> String {
+        let text = number(hours, digits: digits)
+        guard let hours, hours > 0, text == "0" else { return text }
+        return "不足" + number(pow(0.1, Double(digits)), digits: digits)
+    }
+
+    static func activityGoal(_ progress: GoalProgress, unit: String) -> String {
+        guard DashboardMath.positive(progress.goal) != nil, !progress.isReference || progress.value != nil else {
+            return "\(unit) · 目标 —"
+        }
+        let label = progress.isReference ? "参考目标 " : ""
+        return "/ \(label)\(number(progress.goal)) \(unit)"
+    }
+
     static func value(_ value: MetricValue) -> (main: String, detail: String) {
         switch value {
         case .quantity(let number, let unit):

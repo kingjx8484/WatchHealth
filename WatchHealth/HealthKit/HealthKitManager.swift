@@ -5,8 +5,31 @@ enum HealthAccess: Equatable {
     case checking, unavailable, needsRequest, requested, failed
 }
 
+struct ReadAuthorization: Sendable {
+    let access: HealthAccess
+    let pending: Set<String>
+
+    init(access: HealthAccess, pending: Set<String> = []) {
+        self.access = access
+        self.pending = pending
+    }
+
+    init(statuses: [String: HKAuthorizationRequestStatus]) {
+        pending = Set(statuses.filter { $0.value != .unnecessary }.keys)
+        if pending.count < statuses.count {
+            access = .requested
+        } else {
+            access = statuses.values.contains(.shouldRequest) ? .needsRequest : .failed
+        }
+    }
+}
+
 struct HealthKitManager: Sendable {
     let store: HKHealthStore
+    var pendingReadIDs: Set<String> = []
+
+    func canQuery(_ type: HKObjectType) -> Bool { !pendingReadIDs.contains(type.identifier) }
+
     static let dashboardReadTypes: Set<HKObjectType> = {
         var types = Set(HealthMetric.all.map { $0.sampleType as HKObjectType })
         types.insert(HKObjectType.activitySummaryType())
@@ -19,7 +42,7 @@ struct HealthKitManager: Sendable {
         store = HKHealthStore()
     }
 
-    func accessStatus(requestAccess: Bool = false) async -> HealthAccess {
+    func accessStatus(requestAccess: Bool = false) async -> ReadAuthorization {
         let readTypes = Self.dashboardReadTypes
         do {
             try Task.checkCancellation()
@@ -29,20 +52,28 @@ struct HealthKitManager: Sendable {
             }
             let status = try await store.statusForAuthorizationRequest(toShare: [], read: readTypes)
             switch status {
-            case .shouldRequest: return .needsRequest
-            case .unnecessary: return .requested
-            case .unknown: return .failed
-            @unknown default: return .failed
+            case .shouldRequest:
+                var statuses: [String: HKAuthorizationRequestStatus] = [:]
+                for type in readTypes {
+                    try Task.checkCancellation()
+                    statuses[type.identifier] = (try? await store.statusForAuthorizationRequest(toShare: [], read: [type])) ?? .unknown
+                }
+                return ReadAuthorization(statuses: statuses)
+            case .unnecessary: return ReadAuthorization(access: .requested)
+            default: return ReadAuthorization(access: .failed)
             }
         } catch {
-            return .failed
+            return ReadAuthorization(access: .failed)
         }
     }
 
     func snapshot(for metric: HealthMetric, at now: Date) async -> MetricSnapshot {
         let today = DateInterval(start: Calendar.current.startOfDay(for: now), end: now)
-        async let latest = result { try await recentSamples(for: metric, before: now, limit: 1).first }
-        async let summary = result { try await dailySummary(for: metric, in: today) }
+        async let latest: QueryResult<MetricSample> = result {
+            let records = try await recentSamples(for: metric, before: now, limit: 1)
+            return records.first
+        }
+        async let summary: QueryResult<MetricValue> = result { try await dailySummary(for: metric, in: today) }
         return await MetricSnapshot(latest: latest, today: summary)
     }
 

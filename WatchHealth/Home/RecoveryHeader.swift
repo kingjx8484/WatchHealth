@@ -60,7 +60,7 @@ struct RecoveryHeader: View {
                      caption: cards.pulseCaption)
                 stat("睡眠质量", symbol: "moon.fill", color: Color(red: 1, green: 0.90, blue: 0.61),
                      value: report.night.seconds.map { MetricFormatter.duration($0) } ?? "—", unit: "",
-                     caption: cards.sleepCaption)
+                     caption: [cards.sleepComparison, cards.sleepCaption].compactMap { $0 }.joined(separator: "\n"))
             }
         }
         .sheet(isPresented: $showsExplanation) { ScoreExplanation() }
@@ -114,13 +114,14 @@ private struct ScoreExplanation: View {
                 Section("恢复分") {
                     Text("夜间心率变异性占 40%，睡眠心率占 25%，实际睡眠时长占 20%，深睡和快速眼动睡眠占比占 15%。缺项时仅按可用项目加权，没有数据就不评分。")
                     Text("仅统计前一晚 18 时至当天中午的核心、深度和快速眼动睡眠。每晚先取睡着时的心率与心率变异性中位数，再用此前 28 晚的中位数作为个人基线。")
+                    Text("睡眠质量卡比较当晚实际睡眠与此前 28 晚有效时长的中位数，不把缺失的夜晚当作零。")
                     Text("任一夜间基线不足 14 晚，或当晚评分项目不全时，显示“建立中”。进度卡统计有夜间心率变异性的历史晚数。")
                 }
                 Section("今日状态") {
                     Text("综合夜间心率变异性的变化和今日静息心率偏离个人基线的程度。缺少任一指标或基线时，不评估状态。")
                 }
                 Section("如何看图") {
-                    Text("身体指标显示最新采样，迷你图按最近 7 天的日均值绘制。虚线基线和血氧常态标记取此前 28 天日均值的中位数。最大摄氧量按 30、40、50 分段，未按年龄或性别调整。")
+                    Text("身体指标显示最新采样，趋势图按最近 7 天的日均值绘制。虚线基线和血氧常态标记取此前 28 天日均值的中位数。血氧和最大摄氧量刻度标记最新值，不是周趋势。最大摄氧量按 30、40、50 分段，未按年龄或性别调整。")
                     Text("这些分数和分段仅用于了解自己的记录变化，不用于诊断。")
                 }
             }

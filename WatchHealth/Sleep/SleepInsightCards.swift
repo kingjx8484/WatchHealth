@@ -138,9 +138,12 @@ struct SleepVitalsCard: View {
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(SleepVital.allCases, id: \.self) { vital in
                         if let comparison = vitals.comparisons[vital] {
-                            VitalColumn(vital: vital, comparison: comparison)
+                            VitalColumn(vital: vital, comparison: comparison, failed: vitals.failed.contains(vital))
                         }
                     }
+                }
+                if !vitals.failed.isEmpty {
+                    Text("部分体征读取失败，请解锁后下拉重试。").font(.caption).foregroundStyle(HealthStyle.amber)
                 }
                 Text("圆点为当夜中位数，色带是此前 28 晚的个人范围。每项至少需要 3 晚记录，偏离仅表示超出过往范围。")
                     .font(.caption).foregroundStyle(HealthStyle.muted)
@@ -152,6 +155,7 @@ struct SleepVitalsCard: View {
 private struct VitalColumn: View {
     let vital: SleepVital
     let comparison: VitalComparison
+    let failed: Bool
 
     private var color: Color {
         switch vital {
@@ -164,6 +168,7 @@ private struct VitalColumn: View {
     }
 
     private var status: String {
+        if failed { return "读取失败" }
         switch comparison.status {
         case .within: return "范围内"
         case .above: return "偏高"

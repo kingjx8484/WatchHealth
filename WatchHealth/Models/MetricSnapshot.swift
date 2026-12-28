@@ -21,6 +21,16 @@ enum QueryResult<Value: Sendable>: Sendable {
     case empty
     case failed
 
+    var payload: Value? {
+        if case .value(let value) = self { return value }
+        return nil
+    }
+
+    var didFail: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
     var hasValue: Bool {
         if case .value = self { return true }
         return false

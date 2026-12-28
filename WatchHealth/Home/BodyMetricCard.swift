@@ -9,6 +9,7 @@ struct BodyMetricCard: View {
     let history: MetricHistory?
     let placeholder: String
     let canOpen: Bool
+    let historyMessage: String?
 
     private var identifier: HKQuantityTypeIdentifier { HKQuantityTypeIdentifier(rawValue: metric.id) }
 
@@ -60,10 +61,15 @@ struct BodyMetricCard: View {
                 let parts = sample.map { MetricFormatter.value($0.value) }
                 ReadingLine(value: parts?.main ?? "—", unit: parts?.detail ?? "", unitFont: .caption2)
                 chart.frame(height: chartHeight).overlay {
-                    if sample != nil && history?.hasWeekData != true && identifier != .vo2Max && identifier != .oxygenSaturation {
-                        Text("近 7 天暂无记录").font(.caption2).foregroundStyle(HealthStyle.muted)
+                    if let historyMessage, identifier != .oxygenSaturation {
+                        Text(historyMessage).font(.caption2).foregroundStyle(HealthStyle.muted)
                             .padding(.horizontal, 5).background(HealthStyle.surface)
                     }
+                }
+                if identifier == .oxygenSaturation {
+                    Text(historyMessage ?? "最新值 · 28 天常态").font(.caption2).foregroundStyle(HealthStyle.muted)
+                } else if identifier == .vo2Max {
+                    Text("最新值分段").font(.caption2).foregroundStyle(HealthStyle.muted)
                 }
                 Text(time).font(.caption2).foregroundStyle(HealthStyle.muted).minimumScaleFactor(0.75)
                 if let sample {

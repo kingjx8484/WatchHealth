@@ -15,6 +15,7 @@ struct ExportView: View {
     @State private var file: ExportFile?
     @State private var job: Task<Void, Never>?
     @State private var message: String?
+    private var available: [HealthMetric] { HealthMetric.all.filter { manager.canQuery($0.sampleType) } }
 
     var body: some View {
         Form {
@@ -55,12 +56,14 @@ struct ExportView: View {
             }
 
             Section("指标 · 已选 \(options.selected.count) 项") {
-                Button(options.selected.count == HealthMetric.all.count ? "取消全选" : "全选") {
-                    options.selected = options.selected.count == HealthMetric.all.count
-                        ? [] : Set(HealthMetric.all.map(\.id))
+                Button(options.selected.count == available.count ? "取消全选" : "全选") {
+                    options.selected = options.selected.count == available.count ? [] : Set(available.map(\.id))
                 }
+                .disabled(available.isEmpty)
                 ForEach(HealthMetric.all) { metric in
-                    Toggle(metric.title, isOn: selection(for: metric.id))
+                    let permitted = manager.canQuery(metric.sampleType)
+                    Toggle(permitted ? metric.title : "\(metric.title)（待授权）", isOn: selection(for: metric.id))
+                        .disabled(!permitted)
                 }
             }
             .disabled(job != nil)
@@ -92,7 +95,7 @@ struct ExportView: View {
     private func generate() {
         clearFile()
         let generation = home.generation
-        let metrics = HealthMetric.all.filter { options.selected.contains($0.id) }
+        let metrics = available.filter { options.selected.contains($0.id) }
         job = Task { @MainActor in
             defer { job = nil }
             do {

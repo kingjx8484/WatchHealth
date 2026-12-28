@@ -18,7 +18,8 @@ final class AnalysisTests: XCTestCase {
 
     func testStressInverseMappingClampsAndNeedsPositiveBaseline() {
         let baseline: [Double?] = [nil, 40, 50, 800, .nan, 0]
-        for (value, score) in [(50.0, 50), (45, 60), (60, 30), (25, 100), (0.1, 100), (80, 0), (49.6, 51)] {
+        let cases: [(Double, Int)] = [(50, 50), (45, 60), (60, 30), (25, 100), (0.1, 100), (80, 0), (49.6, 51)]
+        for (value, score) in cases {
             XCTAssertEqual(AnalysisMetric.stressScore(variability: value, previousDays: baseline), score)
         }
         let invalid: [Double?] = [nil, 0, -1, .nan, .infinity]

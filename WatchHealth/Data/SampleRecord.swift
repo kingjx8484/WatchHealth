@@ -12,6 +12,7 @@ struct SampleRecord: Codable, Identifiable, Sendable {
     let endDate: Date
     let value: Value
     let deviceName: String
+    var seriesCount: Int?
 }
 
 enum SampleRange: String, CaseIterable, Sendable {

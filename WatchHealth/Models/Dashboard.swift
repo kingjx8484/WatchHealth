@@ -140,7 +140,9 @@ struct ActivityReadings: Sendable {
     var moveMinutes: Double?
     var moveMinuteGoal: Double?
     var standFromSamples = false
-    var failed = false
+    var summaryFailed = false
+    var standFailed = false
+    var failed: Bool { summaryFailed || standFailed }
 
     var readableTypeCount: Int {
         let summary = calories != nil || minutes != nil || moveMinutes != nil || (hours != nil && !standFromSamples)
@@ -163,6 +165,7 @@ struct ActivityReadings: Sendable {
             : progress(DashboardMath.nonnegative(calories) ?? energy, goal: calorieGoal, fallback: 500)
         return ActivityRings(
             move: move, usesMoveTime: usesMoveTime,
+            usesEnergyFallback: !usesMoveTime && DashboardMath.nonnegative(calories) == nil && move.value != nil,
             exercise: progress(DashboardMath.nonnegative(minutes) ?? exercise, goal: minuteGoal, fallback: 30),
             stand: progress(hours, goal: hourGoal, fallback: 12)
         )
@@ -172,10 +175,14 @@ struct ActivityReadings: Sendable {
 struct ActivityRings: Sendable {
     let move: GoalProgress
     let usesMoveTime: Bool
+    let usesEnergyFallback: Bool
     let exercise: GoalProgress
     let stand: GoalProgress
 
-    var moveTitle: String { usesMoveTime ? "活动时间" : "活动能量" }
+    var moveTitle: String {
+        if usesMoveTime { return "活动时间" }
+        return usesEnergyFallback ? "活动能量（替代值）" : "活动能量"
+    }
     var moveUnit: String { usesMoveTime ? "分钟" : "千卡" }
 }
 

@@ -119,13 +119,13 @@ extension HealthKitManager {
             return summaries.first
         }
         var readings = summary.payload.map { ActivityReadings(summary: $0) } ?? ActivityReadings()
-        readings.failed = summary.didFail
+        readings.summaryFailed = summary.didFail
         if readings.hours == nil, !Task.isCancelled {
             let today = HKQuery.predicateForSamples(withStart: calendar.startOfDay(for: now), end: now, options: .strictStartDate)
             let results: QueryResult<[HKSample]> = await result {
                 try await samples(of: HKCategoryType(.appleStandHour), matching: today)
             }
-            readings.failed = readings.failed || results.didFail
+            readings.standFailed = results.didFail
             let hours = (results.payload ?? []).compactMap { sample -> (date: Date, stood: Bool)? in
                 guard let sample = sample as? HKCategorySample,
                       let category = HKCategoryValueAppleStandHour(rawValue: sample.value) else { return nil }

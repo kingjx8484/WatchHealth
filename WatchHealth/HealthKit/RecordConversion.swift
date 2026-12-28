@@ -16,7 +16,7 @@ extension SampleRecord {
         default:
             return nil
         }
-        return MetricSample(id: id, value: reading, endDate: endDate, sourceName: deviceName)
+        return MetricSample(id: id, value: reading, endDate: endDate, sourceName: deviceName, seriesCount: seriesCount)
     }
 
     func exportRow(for metric: HealthMetric) -> ExportRow {

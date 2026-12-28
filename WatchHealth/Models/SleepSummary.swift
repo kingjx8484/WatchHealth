@@ -42,6 +42,12 @@ struct SleepSummary: Identifiable, Sendable {
     private(set) var clippedEnd = false
     private(set) var isOngoing = false
 
+    var boundaryNote: String? {
+        if isOngoing { return "睡眠仍在记录，仅暂算当前统计时段内的时长。" }
+        if clippedStart || clippedEnd { return "跨时段睡眠只显示本时段内的部分，截点不代表入睡或醒来。" }
+        return nil
+    }
+
     var id: Date { endDate }
     var asleepDuration: TimeInterval {
         duration(for: .asleepCore) + duration(for: .asleepDeep) + duration(for: .asleepREM)
@@ -102,7 +108,9 @@ struct SleepSummary: Identifiable, Sendable {
         }
         if let last = self.segments.last, last.isStagedSleep, last.end == interval.end {
             clippedEnd = overlapping.contains { $0.isStagedSleep && $0.end > interval.end }
-            isOngoing = clippedEnd && interval.end == now
+            if let now, clippedEnd {
+                isOngoing = overlapping.contains { $0.isStagedSleep && $0.end > now }
+            }
         }
     }
 

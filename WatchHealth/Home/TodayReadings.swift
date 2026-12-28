@@ -147,6 +147,7 @@ struct TodayCards {
         if failedNight(.heartRateVariabilitySDNN) || readings.dashboard?.failedHistory.contains(resting) == true
             || readings.snapshots[resting]?.today.didFail == true { return "状态指标读取失败，请下拉重试。" }
         if report.hrvChange == nil { return "等待夜间心率变异性和个人基线。" }
+        if refreshing && readings.snapshots[resting] == nil { return "正在读取今日静息心率…" }
         if DashboardMath.positive(readings.today(.restingHeartRate)) == nil { return "今天暂无可读的静息心率。" }
         return "静息心率记录不足，暂时无法评估状态。"
     }
@@ -154,24 +155,38 @@ struct TodayCards {
     var habitNote: String? {
         if access == .needsRequest { return "授权后可读取前四项，慢呼吸可先打卡。" }
         if let accessMessage { return accessMessage }
-        let metrics: [HKQuantityTypeIdentifier] = [.stepCount, .timeInDaylight, .appleExerciseTime]
+        var metrics: [HKQuantityTypeIdentifier] = [.stepCount, .timeInDaylight]
+        if habits.exercise.value == nil { metrics.append(.appleExerciseTime) }
         if readings.dashboard?.failedRecovery.contains(HealthMetric.sleep.id) == true ||
+            (habits.exercise.value == nil && readings.dashboard?.activity.summaryFailed == true) ||
             metrics.contains(where: { readings.snapshots[$0.rawValue]?.today.didFail == true }) {
             return "部分习惯读取失败，请下拉重试。"
         }
+        if readings.dashboard == nil || (refreshing && metrics.contains { readings.snapshots[$0.rawValue] == nil }) {
+            return "正在读取今日习惯…"
+        }
         let goals = [habits.sleep, habits.steps, habits.daylight, habits.exercise]
         if goals.allSatisfy({ $0.value == nil }) {
-            return refreshing || readings.dashboard == nil ? "正在读取今日习惯…" : "暂无可读的健康记录，慢呼吸可单独打卡。"
+            return "暂无可读的健康记录，慢呼吸可单独打卡。"
         }
         return goals.contains { $0.value == nil } ? "横线表示尚未读到记录。" : nil
     }
 
     var activityNote: String? {
         if let accessMessage { return accessMessage }
-        if readings.dashboard?.activity.failed == true { return "部分活动读取失败，请解锁后下拉重试。" }
+        guard let dashboard = readings.dashboard else { return "正在读取今日活动…" }
+        var missing: [HKQuantityTypeIdentifier] = []
+        if !rings.usesMoveTime && rings.move.value == nil { missing.append(.activeEnergyBurned) }
+        if rings.exercise.value == nil { missing.append(.appleExerciseTime) }
+        if dashboard.activity.failed || missing.contains(where: { readings.snapshots[$0.rawValue]?.today.didFail == true }) {
+            return "部分活动读取失败，请解锁后下拉重试。"
+        }
+        if refreshing && missing.contains(where: { readings.snapshots[$0.rawValue] == nil }) {
+            return "正在读取今日活动…"
+        }
         let values = [rings.move.value, rings.exercise.value, rings.stand.value]
         if values.allSatisfy({ $0 == nil }) {
-            return refreshing || readings.dashboard == nil ? "正在读取今日活动…" : "今天暂无可读的活动记录。"
+            return "今天暂无可读的活动记录。"
         }
         return values.contains(nil) ? "部分活动暂无可读记录。" : nil
     }

@@ -67,17 +67,20 @@ struct BodyMetricCard: View {
                     }
                 }
                 if identifier == .oxygenSaturation {
-                    Text(historyMessage ?? "最新值 · 28 天常态").font(.caption2).foregroundStyle(HealthStyle.muted)
+                    let scale = history?.baseline == nil ? "最新值 · 暂无此前 28 天常态" : "最新值 · 此前 28 天常态"
+                    Text(historyMessage ?? (canOpen ? scale : "最新值刻度")).font(.caption2).foregroundStyle(HealthStyle.muted)
                 } else if identifier == .vo2Max {
                     Text("最新值分段").font(.caption2).foregroundStyle(HealthStyle.muted)
                 }
                 Text(time).font(.caption2).foregroundStyle(HealthStyle.muted).minimumScaleFactor(0.75)
                 if let sample {
-                    Text("来源：\(sample.sourceName)").font(.caption2).foregroundStyle(HealthStyle.muted)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
+                    Text(sample.sourceLabel).font(.caption2).foregroundStyle(HealthStyle.muted)
+                        .lineLimit(typeSize.isAccessibilitySize || sample.seriesCount != nil ? nil : 1).truncationMode(.middle)
                 }
-                Text(MetricFormatter.summary(snapshot?.today ?? .empty, for: metric))
-                    .font(.caption2).foregroundStyle(HealthStyle.muted).fixedSize(horizontal: false, vertical: true)
+                if let snapshot, canOpen {
+                    Text(MetricFormatter.summary(snapshot.today, for: metric))
+                        .font(.caption2).foregroundStyle(HealthStyle.muted).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .contentShape(Rectangle())

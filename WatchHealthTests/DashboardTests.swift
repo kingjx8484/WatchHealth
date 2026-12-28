@@ -4,6 +4,42 @@ import XCTest
 @testable import WatchHealth
 
 final class DashboardTests: XCTestCase {
+    func testNightSeriesUsesChildTimesAndKeepsWristSamplesWhole() {
+        func date(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
+        let night = SleepSummary(segments: [
+            .init(stage: .asleepCore, start: date(0), end: date(300)),
+            .init(stage: .awake, start: date(100), end: date(200))
+        ], within: DateInterval(start: date(0), end: date(300)))
+        let identifier = UUID()
+        var batch = NightSampleBatch(wrist: false)
+        func aggregate() -> TimedReading {
+            XCTFail("序列不应读取外层均值")
+            return TimedReading(date: date(-10), value: 60)
+        }
+        batch.collect(id: identifier, count: 6, point: aggregate())
+        batch.collect(id: UUID(), count: 1, point: TimedReading(date: date(25), value: 54))
+        XCTAssertEqual(batch.seriesIDs, [identifier])
+        XCTAssertEqual(batch.points.map(\.value), [54])
+        let children = [TimedReading(date: date(-10), value: 120), TimedReading(date: date(0), value: 50),
+                        TimedReading(date: date(50), value: 50), TimedReading(date: date(100), value: 150),
+                        TimedReading(date: date(200), value: 80), TimedReading(date: date(300), value: 100)]
+        let points = batch.points + children
+        let report = RecoveryReport(newestFirst: NightReading.aggregate(nights: [night], hrv: points, heartRate: points))
+        XCTAssertEqual(report.night.hrv, 52)
+        XCTAssertEqual(report.night.heartRate, 52)
+        var wrist = NightSampleBatch(wrist: true)
+        wrist.collect(id: identifier, count: 6, point: TimedReading(date: date(-10), value: 36, endDate: date(310)))
+        XCTAssertTrue(wrist.seriesIDs.isEmpty)
+        XCTAssertEqual(wrist.points.count, 1)
+        let vitals = SleepVitals(newestFirst: [night], results: [
+            .pulse: .value(points), .variability: .failed, .oxygen: .empty, .wrist: .value(wrist.points)
+        ])
+        XCTAssertEqual(vitals.comparisons[.pulse]?.value, 52)
+        XCTAssertEqual(vitals.comparisons[.wrist]?.value, 36)
+        XCTAssertEqual(vitals.failed, [.variability])
+        XCTAssertEqual(vitals.conclusion, .insufficient)
+    }
+
     func testSummaryMoveModeSelectsMatchingMeasurementAndGoal() {
         let summary = HKActivitySummary()
         summary.activeEnergyBurned = HKQuantity(unit: .kilocalorie(), doubleValue: 210)
@@ -26,6 +62,12 @@ final class DashboardTests: XCTestCase {
         let missing = ActivityReadings(usesMoveTime: true).rings(energy: 210, exercise: nil)
         XCTAssertNil(missing.move.value)
         XCTAssertNil(missing.move.fraction)
+        XCTAssertEqual(missing.moveTitle, "活动时间")
+        let fallback = ActivityReadings().rings(energy: 210, exercise: nil)
+        XCTAssertEqual(fallback.moveTitle, "活动能量（替代值）")
+        XCTAssertEqual(fallback.move.value, 210)
+        XCTAssertEqual(fallback.moveUnit, "千卡")
+        XCTAssertTrue(fallback.move.isReference)
     }
 
     func testActivityReferenceGoalsAreNotPresentedAsSystemMeasurements() {
@@ -186,8 +228,10 @@ final class DashboardTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let start = Date(timeIntervalSince1970: 0)
-        let samples = [(start, true), (start.addingTimeInterval(50), true),
-                       (start.addingTimeInterval(3600), false), (start.addingTimeInterval(7200), true)]
+        let samples: [(date: Date, stood: Bool)] = [
+            (start, true), (start.addingTimeInterval(50), true),
+            (start.addingTimeInterval(3600), false), (start.addingTimeInterval(7200), true)
+        ]
         XCTAssertEqual(ActivityReadings.stoodHours(samples, calendar: calendar), 2)
         XCTAssertEqual(ActivityReadings.stoodHours([(start, false)], calendar: calendar), 0)
         XCTAssertNil(ActivityReadings.stoodHours([], calendar: calendar))
@@ -205,6 +249,8 @@ final class DashboardTests: XCTestCase {
     func testDashboardReadTypesAndUnitsDoNotRequireAHealthStore() {
         let identifiers: [HKQuantityTypeIdentifier] = [.timeInDaylight, .appleExerciseTime, .heartRateRecoveryOneMinute, .bodyMass]
         let types = HealthKitManager.dashboardReadTypes
+        XCTAssertEqual(HealthMetric.all.count, 27)
+        XCTAssertEqual(types.count, 29)
         XCTAssertTrue(types.contains(HKObjectType.activitySummaryType()))
         XCTAssertTrue(types.contains(HKCategoryType(.appleStandHour)))
         for identifier in identifiers {

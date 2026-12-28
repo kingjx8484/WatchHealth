@@ -28,10 +28,10 @@ struct MetricCard: View {
                 case .value(let sample):
                     let parts = MetricFormatter.value(sample.value)
                     reading(parts.main, detail: parts.detail, time: MetricFormatter.sampleTime(sample.endDate))
-                    Text("来源：\(sample.sourceName)")
+                    Text(sample.sourceLabel)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .lineLimit(typeSize.isAccessibilitySize || sample.seriesCount != nil ? nil : 1)
                         .truncationMode(.middle)
                 case .empty:
                     reading("—", time: "暂无可读记录")
@@ -41,11 +41,13 @@ struct MetricCard: View {
             } else {
                 reading("—", time: placeholder)
             }
-            Divider()
-            Text(MetricFormatter.summary(snapshot?.today ?? .empty, for: metric))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            if let snapshot {
+                Divider()
+                Text(MetricFormatter.summary(snapshot.today, for: metric))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)

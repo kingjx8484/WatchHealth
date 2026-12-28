@@ -91,6 +91,38 @@ final class TodayCardsTests: XCTestCase {
         XCTAssertEqual(data.readableCount, 2)
         data.dashboard?.activity = ActivityReadings()
         XCTAssertEqual(data.readableCount, 1)
+        data.snapshots[HKQuantityTypeIdentifier.appleExerciseTime.rawValue] = quantity(20, .minutes)
+        data.dashboard?.activity = ActivityReadings(calories: 100, minutes: 20, hours: 1)
+        XCTAssertEqual(data.readableCount, 3)
+    }
+
+    func testPartialArrivalAndFailedDailyTotalsDoNotLookEmpty() throws {
+        var data = populated()
+        let resting = HKQuantityTypeIdentifier.restingHeartRate.rawValue
+        data.snapshots[resting] = nil
+        XCTAssertTrue(cards(data, refreshing: true).stateMessage.contains("正在读取"))
+        data.dashboard = Dashboard(activity: ActivityReadings(hours: 1))
+        let loading = cards(data, refreshing: true)
+        XCTAssertTrue(loading.activityNote?.contains("正在读取") == true)
+        XCTAssertTrue(loading.habitNote?.contains("正在读取") == true)
+
+        let identifier = HKQuantityTypeIdentifier.appleExerciseTime.rawValue
+        let metric = try XCTUnwrap(HealthMetric.activity.first { $0.id == identifier })
+        let latest = MetricSample(id: UUID(), value: .quantity(5, .minutes), endDate: now, sourceName: "手表")
+        let snapshot = MetricSnapshot(latest: .value(latest), today: .failed)
+        data.snapshots[identifier] = snapshot
+        XCTAssertTrue(snapshot.hasReadableData)
+        XCTAssertTrue(MetricFormatter.summary(snapshot.today, for: metric).contains("失败"))
+        XCTAssertTrue(cards(data).habitNote?.contains("失败") == true)
+        XCTAssertTrue(cards(data).activityNote?.contains("失败") == true)
+        data.dashboard?.activity.minutes = 0
+        XCTAssertEqual(cards(data).habits.exercise.value, 0)
+        XCTAssertFalse(cards(data).habitNote?.contains("失败") == true)
+        XCTAssertFalse(cards(data).activityNote?.contains("失败") == true)
+        data.snapshots[HKQuantityTypeIdentifier.activeEnergyBurned.rawValue] = MetricSnapshot(latest: .empty, today: .failed)
+        XCTAssertTrue(cards(data).activityNote?.contains("失败") == true)
+        data.dashboard?.activity.usesMoveTime = true
+        XCTAssertFalse(cards(data).activityNote?.contains("失败") == true)
     }
 
     func testDashboardDistinguishesLoadingFailureAndEmptyHistory() throws {
@@ -108,7 +140,11 @@ final class TodayCardsTests: XCTestCase {
         XCTAssertNotNil(view.report.score)
         data.dashboard = Dashboard(failedRecovery: [HealthMetric.sleep.id])
         XCTAssertTrue(cards(data).recoveryMessage.contains("失败"))
-        data.dashboard = Dashboard(activity: ActivityReadings(failed: true))
+        data.dashboard = Dashboard(activity: ActivityReadings(summaryFailed: true))
+        XCTAssertTrue(cards(data).habitNote?.contains("失败") == true)
+        data.dashboard = Dashboard(activity: ActivityReadings(standFailed: true))
+        XCTAssertFalse(cards(data).habitNote?.contains("失败") == true)
+        XCTAssertTrue(cards(data).activityNote?.contains("失败") == true)
         data.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = MetricSnapshot(latest: .empty, today: .failed)
         XCTAssertTrue(cards(data).habitNote?.contains("失败") == true)
         XCTAssertTrue(cards(data).activityNote?.contains("失败") == true)
@@ -171,6 +207,32 @@ final class TodayCardsTests: XCTestCase {
         XCTAssertTrue(empty.habitNote?.contains("暂无") == true)
         XCTAssertTrue(empty.activityNote?.contains("暂无") == true)
         for metric in HealthMetric.all { XCTAssertEqual(empty.metricPlaceholder(for: metric), "暂无可读记录") }
+    }
+
+    func testAuthorizationWaitsForDashboardAndSeparatesReadFailuresFromEmptyResults() {
+        var data = readings(nil)
+        func state(pending: Bool = false) -> AuthorizationState {
+            AuthorizationState(access: .requested, readings: data, isRefreshing: false, hasPendingTypes: pending)
+        }
+        XCTAssertEqual(state().status, "读取中")
+        XCTAssertFalse(state().needsGuide)
+        XCTAssertEqual(state(pending: true).status, "部分待授权")
+        XCTAssertTrue(state(pending: true).canRequest)
+        data.dashboard = Dashboard()
+        XCTAssertEqual(state().status, "暂无可读记录")
+        XCTAssertTrue(state().needsGuide)
+        data.dashboard?.activity.standFailed = true
+        XCTAssertEqual(state().status, "读取失败")
+        XCTAssertTrue(state().message.contains("重试"))
+        data.dashboard = Dashboard(failedRecovery: [HealthMetric.sleep.id])
+        XCTAssertEqual(state().status, "读取失败")
+        data.dashboard = Dashboard()
+        data.snapshots[HealthMetric.sleep.id] = MetricSnapshot(latest: .empty, today: .failed)
+        XCTAssertEqual(state().status, "读取失败")
+        data.snapshots[HKQuantityTypeIdentifier.heartRate.rawValue] = quantity(60, .perMinute)
+        XCTAssertTrue(state().connected)
+        XCTAssertEqual(state().readableCount, 1)
+        XCTAssertTrue(state().message.contains("部分查询失败"))
     }
 
     func testOneNightDisplaysActualValuesWithoutInventingComparisons() {

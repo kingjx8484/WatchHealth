@@ -20,6 +20,65 @@ final class SleepBoundaryTests: XCTestCase {
         return SleepSummary(segments: records, within: DateInterval(start: date(offset - 360), end: date(offset + 720)))
     }
 
+    func testEarliestSleepSkipsInvalidIntervalsButIncludesUnstagedSleep() {
+        let invalid: [SleepSummary.Segment] = [
+            .init(stage: .asleepCore, start: date(-90000), end: date(-90000)),
+            .init(stage: .asleepDeep, start: date(-85000), end: date(-86000)),
+            .init(stage: .asleepREM, start: date(-5000), end: Date(timeIntervalSince1970: .infinity)),
+            .init(stage: .awake, start: date(-4800), end: date(-4700)),
+            .init(stage: .inBed, start: date(-4500), end: date(-4200)),
+            .init(stage: .asleepCore, start: date(900), end: date(950))
+        ]
+        XCTAssertNil(SleepSummary.firstSleepStart(in: invalid, before: date(900)))
+        let recent = SleepSummary.Segment(stage: .asleepCore, start: date(-90), end: date(420))
+        XCTAssertEqual(SleepSummary.firstSleepStart(in: invalid + [recent], before: date(900)), recent.start)
+        let older = SleepSummary.Segment(stage: .asleepUnspecified, start: date(-3000), end: date(-2900))
+        XCTAssertEqual(SleepSummary.firstSleepStart(in: invalid + [recent, older], before: date(900)), older.start)
+    }
+
+    func testNoonAndEveningClipsUseWindowLabelsWithoutLosingSleep() throws {
+        for boundary in [720, 1080] {
+            let sample = SleepSummary.Segment(stage: .asleepCore, start: date(boundary - 10), end: date(boundary + 20))
+            let before = DateInterval(start: date(boundary - 360), end: date(boundary))
+            let after = DateInterval(start: date(boundary), end: date(boundary + 360))
+            let left = SleepSummary(segments: [sample], within: before, forNap: boundary == 1080, asOf: date(1500))
+            let right = SleepSummary(segments: [sample], within: after, forNap: boundary == 720, asOf: date(1500))
+            let first = try XCTUnwrap(SleepStages(newestFirst: [left]))
+            let second = try XCTUnwrap(SleepStages(newestFirst: [right]))
+            XCTAssertEqual(first.startLabel, "入睡")
+            XCTAssertEqual(first.endLabel, "截至")
+            XCTAssertEqual(second.startLabel, "统计起点")
+            XCTAssertEqual(second.endLabel, "醒来")
+            XCTAssertEqual(left.recordedSleepDuration, 600)
+            XCTAssertEqual(right.recordedSleepDuration, 1200)
+            XCTAssertNotNil(left.boundaryNote)
+            XCTAssertNotNil(right.boundaryNote)
+            XCTAssertFalse(left.isOngoing)
+            XCTAssertFalse(right.isOngoing)
+        }
+    }
+
+    func testUnfinishedSleepAtMidnightOrAcrossNoonDefersScoresAndDebt() throws {
+        for minute in [10, 730] {
+            let now = date(minute)
+            let window = try XCTUnwrap(SleepMode.night.windows(for: now, at: now, calendar: calendar).first)
+            let sample = SleepSummary.Segment(stage: .asleepDeep, start: date(minute - 20), end: date(minute + 10))
+            let summary = SleepSummary(segments: [sample], within: window, asOf: now)
+            XCTAssertTrue(summary.isOngoing)
+            XCTAssertTrue(summary.boundaryNote?.contains("暂算") == true)
+            let nights = [summary, night([(.asleepCore, -60, 300)], daysAgo: 1)]
+            let data = SleepData(summaries: nights)
+            XCTAssertEqual(data.stages?.endLabel, "截至")
+            XCTAssertNil(data.score(goal: SleepGoal(), calendar: calendar))
+            XCTAssertNil(data.debt(goal: SleepGoal()))
+            let report = RecoveryReport(newestFirst: NightReading.aggregate(nights: nights, hrv: [], heartRate: []))
+            XCTAssertNotNil(report.night.seconds)
+            XCTAssertNil(report.score)
+            XCTAssertNil(report.sleepDifferenceMinutes)
+            XCTAssertNil(Dashboard(recovery: report).state(restingRate: 60))
+        }
+    }
+
     func testPagingStopsAtEarliestWakeDayAndAtTodayEvenAfterRepeatedTaps() {
         let now = date(900)
         var page = SleepSelection(firstSleepStart: date(-4 * 1440 + 1080))
@@ -208,7 +267,8 @@ final class SleepBoundaryTests: XCTestCase {
         let full = night([(.asleepCore, -120, 420)])
         let perfect = try XCTUnwrap(SleepData(summaries: [full]).score(goal: SleepGoal(), calendar: calendar))
         XCTAssertEqual(perfect.total, 100)
-        for (seconds, expected) in [(299.0, 18), (300, 17), (5400, 0), (7200, 0)] {
+        let cases: [(TimeInterval, Int)] = [(299, 18), (300, 17), (5400, 0), (7200, 0)]
+        for (seconds, expected) in cases {
             let awake = SleepSummary.Segment(stage: .awake, start: date(0), end: date(0).addingTimeInterval(seconds))
             let summary = SleepSummary(segments: full.segments + [awake], within: DateInterval(start: date(-120), end: date(420)))
             let score = try XCTUnwrap(SleepData(summaries: [summary]).score(goal: SleepGoal(), calendar: calendar))

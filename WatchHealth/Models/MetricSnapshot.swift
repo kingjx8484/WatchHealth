@@ -14,6 +14,13 @@ struct MetricSample: Identifiable, Sendable {
     let value: MetricValue
     let endDate: Date
     let sourceName: String
+    var seriesCount: Int?
+
+    var sourceLabel: String {
+        let source = "来源：\(sourceName)"
+        guard let seriesCount else { return source }
+        return "聚合样本（\(seriesCount) 次测量）\n\(source)"
+    }
 }
 
 enum QueryResult<Value: Sendable>: Sendable {

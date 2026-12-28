@@ -5,6 +5,7 @@ struct AuthorizationState: Equatable {
     let readableCount: Int
     let isRefreshing: Bool
     var hasPendingTypes = false
+    var hasReadFailures = false
 
     var connected: Bool { access == .requested && readableCount > 0 }
     var needsGuide: Bool { hasPendingTypes || access != .requested || (!isRefreshing && !connected) }
@@ -18,7 +19,8 @@ struct AuthorizationState: Equatable {
         case .requested:
             if hasPendingTypes { return "部分待授权" }
             if connected { return "已连接" }
-            return isRefreshing ? "读取中" : "暂无可读记录"
+            if isRefreshing { return "读取中" }
+            return hasReadFailures ? "读取失败" : "暂无可读记录"
         case .failed: return "检查失败"
         }
     }
@@ -30,10 +32,27 @@ struct AuthorizationState: Equatable {
         case .needsRequest: return "选择允许读取的指标。应用不会向“健康”写入或修改数据。"
         case .requested:
             if hasPendingTypes { return "有项目尚待确认，已询问过的项目仍可读取。可继续选择允许读取的项目。" }
+            if hasReadFailures && !isRefreshing {
+                return connected ? "本次读到 \(readableCount) 种健康记录，部分查询失败，请解锁后下拉重试。"
+                    : "健康记录读取失败，请解锁设备后下拉重试。"
+            }
             if connected { return "本次读到 \(readableCount) 种健康记录，不代表已获全部读取权限。未显示的项目可能尚未同步或未开放读取。" }
             return isRefreshing ? "正在从“健康”读取记录。" : "未读到记录。系统不会区分没有数据和没有读取权限。"
         case .failed: return "暂时无法检查权限，请解锁设备后重试。"
         }
+    }
+}
+
+extension AuthorizationState {
+    init(access: HealthAccess, readings: TodayReadings, isRefreshing: Bool, hasPendingTypes: Bool) {
+        let count = readings.readableCount
+        let dashboard = readings.dashboard
+        let awaitingReport = access == .requested && !hasPendingTypes && count == 0 && dashboard == nil
+        let failed = readings.snapshots.values.contains { $0.latest.didFail || $0.today.didFail }
+            || dashboard?.activity.failed == true || dashboard?.failedHistory.isEmpty == false
+            || dashboard?.failedRecovery.isEmpty == false
+        self.init(access: access, readableCount: count, isRefreshing: isRefreshing || awaitingReport,
+                  hasPendingTypes: hasPendingTypes, hasReadFailures: failed)
     }
 }
 

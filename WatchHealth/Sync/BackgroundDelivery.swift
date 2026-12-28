@@ -16,9 +16,8 @@ enum DeliveryRetry: String {
     }
 }
 
-@MainActor
-final class BackgroundDelivery {
-    private let metrics: [HealthMetric] = {
+struct DeliveryTargets {
+    static let all: [HealthMetric] = {
         let ids: Set<String> = [
             HKQuantityTypeIdentifier.heartRate.rawValue,
             HKCategoryTypeIdentifier.sleepAnalysis.rawValue,
@@ -26,6 +25,25 @@ final class BackgroundDelivery {
         ]
         return HealthMetric.all.filter { ids.contains($0.id) }
     }()
+    let eligible: [HealthMetric]
+
+    init(pendingReadIDs: Set<String>) {
+        eligible = Self.all.filter { !pendingReadIDs.contains($0.id) }
+    }
+
+    func isComplete(observed: Set<String>, enabled: Set<String>) -> Bool {
+        eligible.allSatisfy { observed.contains($0.id) && enabled.contains($0.id) }
+    }
+
+    var status: String {
+        if eligible.isEmpty { return "心率、睡眠和血氧待授权，尚未启用后台投递。" }
+        if eligible.count < Self.all.count { return "部分指标待授权，仅为已询问的指标启用后台投递。" }
+        return "已启用心率、睡眠和血氧投递，更新时间由系统决定。"
+    }
+}
+
+@MainActor
+final class BackgroundDelivery {
     private var observers: [String: HKObserverQuery] = [:]
     private var enabled: Set<String> = []
 
@@ -34,13 +52,19 @@ final class BackgroundDelivery {
         onFailure: @escaping @MainActor @Sendable (HealthMetric) -> Void,
         onUpdate: @escaping @MainActor @Sendable (HealthMetric) async -> Void
     ) {
-        for metric in metrics where observers[metric.id] == nil && manager.canQuery(metric.sampleType) {
-            let query = HKObserverQuery(sampleType: metric.sampleType, predicate: nil) { [weak self] query, complete, error in
+        let store = manager.store
+        let targets = DeliveryTargets(pendingReadIDs: manager.pendingReadIDs)
+        for identifier in manager.pendingReadIDs {
+            if let query = observers.removeValue(forKey: identifier) { manager.store.stop(query) }
+            enabled.remove(identifier)
+        }
+        for metric in targets.eligible where observers[metric.id] == nil {
+            let query = HKObserverQuery(sampleType: metric.sampleType, predicate: nil) { @Sendable [weak self] query, complete, error in
                 Task { @MainActor [weak self] in
                     defer { complete() }
                     guard let self, self.observers[metric.id] === query else { return }
                     if error != nil {
-                        manager.store.stop(query)
+                        store.stop(query)
                         self.observers[metric.id] = nil
                         self.enabled.remove(metric.id)
                         onFailure(metric)
@@ -50,12 +74,13 @@ final class BackgroundDelivery {
                 }
             }
             observers[metric.id] = query
-            manager.store.execute(query)
+            store.execute(query)
         }
     }
 
     func enable(using manager: HealthKitManager) async -> Bool {
-        for metric in metrics where !enabled.contains(metric.id) && manager.canQuery(metric.sampleType) {
+        let targets = DeliveryTargets(pendingReadIDs: manager.pendingReadIDs)
+        for metric in targets.eligible where !enabled.contains(metric.id) {
             guard let observer = observers[metric.id] else { continue }
             do {
                 try await manager.store.enableBackgroundDelivery(for: metric.sampleType, frequency: .immediate)
@@ -65,7 +90,7 @@ final class BackgroundDelivery {
                 continue
             }
         }
-        return observers.count == metrics.count && enabled.count == metrics.count
+        return targets.isComplete(observed: Set(observers.keys), enabled: enabled)
     }
 
     func disable(using manager: HealthKitManager) async -> Bool {
@@ -73,7 +98,7 @@ final class BackgroundDelivery {
         observers.removeAll()
         enabled.removeAll()
         var success = true
-        for metric in metrics {
+        for metric in DeliveryTargets.all {
             do {
                 try await manager.store.disableBackgroundDelivery(for: metric.sampleType)
             } catch {

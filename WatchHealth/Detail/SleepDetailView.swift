@@ -63,6 +63,9 @@ private struct SleepSummaryRow: View {
             Text(summary.endDate.formatted(.dateTime.month().day().weekday().locale(Locale(identifier: "zh_CN"))))
                 .font(.headline)
             if let duration = summary.recordedSleepDuration {
+                if let note = summary.boundaryNote {
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
+                }
                 LabeledContent("实际睡着", value: MetricFormatter.duration(duration))
                     .font(.headline)
                 LabeledContent("分期合计（含清醒）", value: MetricFormatter.duration(summary.totalDuration))

@@ -1,8 +1,37 @@
 import Foundation
+import HealthKit
 import XCTest
 @testable import WatchHealth
 
 final class ExportEncoderTests: XCTestCase {
+    func testAggregateLabelSurvivesPagingWithoutChangingExportFields() throws {
+        let date = Date(timeIntervalSinceReferenceDate: 0)
+        let metric = try XCTUnwrap(HealthMetric.bodyMetrics.first)
+        let single = SampleRecord(id: UUID(), startDate: date, endDate: date, value: .quantity(60), deviceName: "手表")
+        let series = SampleRecord(id: UUID(), startDate: date, endDate: date.addingTimeInterval(5),
+                                  value: .quantity(60), deviceName: "手表", seriesCount: 3)
+        var pages = ExportPages()
+        defer { pages.removeFiles() }
+        try pages.append([series], deletions: [])
+        try pages.append([single], deletions: [])
+        var records: [SampleRecord] = []
+        try pages.forEachPage { records.append(contentsOf: $0) }
+        XCTAssertEqual(records.map(\.seriesCount), [3, nil])
+        let samples = records.compactMap { $0.metricSample(for: metric, recording: nil) }
+        XCTAssertEqual(samples.first?.sourceLabel, "聚合样本（3 次测量）\n来源：手表")
+        XCTAssertEqual(samples.last?.sourceLabel, "来源：手表")
+        let encoder = ExportEncoder(format: .json)
+        var data = encoder.header
+        data.append(try encoder.encode(records.map { $0.exportRow(for: metric) }, afterPrevious: false))
+        data.append(encoder.footer)
+        let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        XCTAssertEqual(rows.count, 2)
+        let first = try XCTUnwrap(rows.first)
+        XCTAssertEqual(Set(first.keys), ["startDate", "endDate", "metric", "value", "unit", "deviceName"])
+        XCTAssertEqual(first["deviceName"] as? String, "手表")
+        XCTAssertEqual(first["value"] as? Double, 60)
+    }
+
     private func row(device: String, value: ExportRow.Value = .number(98.5)) -> ExportRow {
         let record = SampleRecord(
             id: UUID(), startDate: Date(timeIntervalSince1970: 0), endDate: Date(timeIntervalSince1970: 1.25),

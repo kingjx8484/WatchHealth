@@ -1,4 +1,5 @@
 import Foundation
+import HealthKit
 import SwiftUI
 
 @MainActor
@@ -45,6 +46,9 @@ struct ExportView: View {
                     Button("生成 \(options.format.rawValue) 文件", action: generate)
                         .disabled(options.selected.isEmpty)
                     if let file {
+                        if file.aggregateCount > 0 {
+                            Text("含 \(file.aggregateCount) 条聚合样本，每条仅导出汇总值，不逐点展开。")
+                        }
                         ShareLink(item: file.url) {
                             Label("分享文件（\(file.count) 条采样）", systemImage: "square.and.arrow.up")
                         }
@@ -52,7 +56,7 @@ struct ExportView: View {
                     if let message { Text(message).foregroundStyle(.secondary) }
                 }
             } footer: {
-                Text("按采样结束时间筛选可读取的记录，含起止时间、指标、值、单位和来源设备。文件包含个人健康信息，请只分享给信任的接收方。")
+                Text("按采样结束时间筛选可读取的记录，含起止时间、指标、值、单位和来源设备。聚合样本按一条记录导出。文件包含个人健康信息，请只分享给信任的接收方。")
             }
 
             Section("指标 · 已选 \(options.selected.count) 项") {

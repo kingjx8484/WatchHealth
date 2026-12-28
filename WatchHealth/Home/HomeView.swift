@@ -69,14 +69,14 @@ private struct MetricGrid: View {
             ForEach(metrics) { metric in
                 let pending = model.manager?.pendingReadIDs.contains(metric.id) == true
                 NavigationLink(value: DashboardRoute(metric: metric)) {
-                    let snapshot = cards.readings.snapshots[metric.id]
+                    let snapshot = pending ? nil : cards.readings.snapshots[metric.id]
                     let placeholder = pending ? "等待授权" : cards.metricPlaceholder(for: metric)
                     if bodyCards {
-                        BodyMetricCard(metric: metric, snapshot: snapshot, history: cards.readings.dashboard?.history[metric.id],
+                        BodyMetricCard(metric: metric, snapshot: snapshot, history: pending ? nil : cards.readings.dashboard?.history[metric.id],
                                        placeholder: placeholder, canOpen: cards.access == .requested && !pending,
                                        historyMessage: pending ? nil : cards.historyMessage(for: metric))
                     } else {
-                        MetricCard(metric: metric, snapshot: pending ? nil : snapshot, needsAccess: cards.access != .requested || pending,
+                        MetricCard(metric: metric, snapshot: snapshot, needsAccess: cards.access != .requested || pending,
                                    placeholder: placeholder)
                     }
                 }

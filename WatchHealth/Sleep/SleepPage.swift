@@ -27,21 +27,21 @@ struct SleepPage: View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         let request = currentRequest(at: now, calendar: calendar)
-        let response = loaded?.request == request ? loaded?.result : nil
+        let response: QueryResult<SleepData>? = loaded?.request == request ? loaded?.result : nil
         let data = value(response)
         let stages = data?.stages
         let goal = home.goals.values.sleep
         let score = data?.score(goal: goal, calendar: calendar)
-        let vitalRequest = data?.vitalNights.isEmpty == false
+        let vitalRequest: Request? = data?.vitalNights.isEmpty == false
             ? currentRequest(at: now, calendar: calendar, scope: .vitals) : nil
-        let vitals = loadedVitals?.request == vitalRequest ? loadedVitals?.value : nil
+        let vitals: SleepVitals? = loadedVitals?.request == vitalRequest ? loadedVitals?.value : nil
         let historyReady = boundary?.report == request.report && boundary?.failed == false
         DashboardPage(tab: .sleep) {
             SleepHeader(mode: $mode, selection: $selection, date: request.day, today: today,
                         historyReady: historyReady,
                         stages: stages, score: score, conclusion: vitals?.conclusion)
         } content: {
-            if home.needsAccessGuide || home.snapshots[HealthMetric.sleep.id]?.hasReadableData == false {
+            if home.needsAccessGuide || home.readings.snapshots[HealthMetric.sleep.id]?.hasReadableData == false {
                 HealthAccessPanel()
             }
             if home.access == .requested, home.manager != nil {
@@ -50,7 +50,7 @@ struct SleepPage: View {
                         .font(.footnote).foregroundStyle(HealthStyle.muted)
                 }
                 if let stages {
-                    if let note = stages.boundaryNote {
+                    if let note = stages.summary.boundaryNote {
                         Text(note).font(.footnote).foregroundStyle(HealthStyle.muted)
                     }
                     SleepStagesCard(stages: stages, mode: mode)
@@ -79,38 +79,44 @@ struct SleepPage: View {
         .foregroundStyle(HealthStyle.ink)
         .refreshable { await home.refresh() }
         .task { await home.refreshIfDayChanged() }
-        .task(id: request.report) { @MainActor in
-            guard let report = request.report, let manager = home.manager, !Task.isCancelled else { return }
-            let start = await manager.firstSleepStart(at: Date())
-            guard !Task.isCancelled, report == home.reportRequest(active: scenePhase == .active, scope: .sleep) else { return }
-            switch start {
-            case .value(let date): selection.updateHistory(firstSleepStart: date, at: report.today, calendar: report.calendar)
-            case .empty: selection = SleepSelection()
-            case .failed:
-                boundary = (report, true)
-                return
-            }
-            boundary = (report, false)
+        .task(id: request.report) { await loadBoundary(for: request.report) }
+        .task(id: request) { await loadSleep(for: request) }
+        .task(id: vitalRequest) { await loadVitals(for: vitalRequest, data: data) }
+    }
+
+    private func loadBoundary(for report: ReportRequest?) async {
+        guard let report, let manager = home.manager, !Task.isCancelled else { return }
+        let start = await manager.firstSleepStart(at: Date())
+        guard !Task.isCancelled, report == home.reportRequest(active: scenePhase == .active, scope: .sleep) else { return }
+        switch start {
+        case .value(let date): selection.updateHistory(firstSleepStart: date, at: report.today, calendar: report.calendar)
+        case .empty: selection = SleepSelection()
+        case .failed:
+            boundary = (report, true)
+            return
         }
-        .task(id: request) { @MainActor in
-            guard !Task.isCancelled else { return }
-            guard let report = request.report, let manager = home.manager else {
-                loaded = nil
-                return
-            }
-            let result = await manager.sleepData(mode: request.mode, day: request.day, at: Date(), calendar: report.calendar)
-            guard !Task.isCancelled, request == currentRequest(at: Date(), calendar: .current) else { return }
-            loaded = (request, result)
+        boundary = (report, false)
+    }
+
+    private func loadSleep(for request: Request) async {
+        guard !Task.isCancelled else { return }
+        guard let report = request.report, let manager = home.manager else {
+            loaded = nil
+            return
         }
-        .task(id: vitalRequest) { @MainActor in
-            guard let vitalRequest, let data, let manager = home.manager, !Task.isCancelled else {
-                if !Task.isCancelled { loadedVitals = nil }
-                return
-            }
-            let readings = await manager.sleepVitals(for: data.vitalNights)
-            guard !Task.isCancelled, vitalRequest == currentRequest(at: Date(), calendar: .current, scope: .vitals) else { return }
-            loadedVitals = (vitalRequest, readings)
+        let result = await manager.sleepData(mode: request.mode, day: request.day, at: Date(), calendar: report.calendar)
+        guard !Task.isCancelled, request == currentRequest(at: Date(), calendar: .current) else { return }
+        loaded = (request, result)
+    }
+
+    private func loadVitals(for vitalRequest: Request?, data: SleepData?) async {
+        guard let vitalRequest, let data, let manager = home.manager, !Task.isCancelled else {
+            if !Task.isCancelled { loadedVitals = nil }
+            return
         }
+        let readings = await manager.sleepVitals(for: data.vitalNights)
+        guard !Task.isCancelled, vitalRequest == currentRequest(at: Date(), calendar: .current, scope: .vitals) else { return }
+        loadedVitals = (vitalRequest, readings)
     }
 
     private func value(_ result: QueryResult<SleepData>?) -> SleepData? {

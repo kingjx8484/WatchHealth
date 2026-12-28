@@ -4,6 +4,7 @@ import HealthKit
 struct ExportFile: Sendable {
     let url: URL
     let count: Int
+    let aggregateCount: Int
 
     func remove() {
         try? FileManager.default.removeItem(at: url)
@@ -66,6 +67,7 @@ extension HealthKitManager {
             defer { try? file.close() }
             try file.write(contentsOf: encoder.header)
             var count = 0
+            var aggregateCount = 0
             for metric in metrics {
                 var pages = ExportPages()
                 defer { pages.removeFiles() }
@@ -93,6 +95,7 @@ extension HealthKitManager {
                     try Task.checkCancellation()
                     try file.write(contentsOf: data)
                     count += rows.count
+                    aggregateCount += records.lazy.filter { $0.seriesCount != nil }.count
                 }
             }
             try Task.checkCancellation()
@@ -100,7 +103,7 @@ extension HealthKitManager {
             try file.write(contentsOf: encoder.footer)
             try file.synchronize()
             try Task.checkCancellation()
-            return ExportFile(url: url, count: count)
+            return ExportFile(url: url, count: count, aggregateCount: aggregateCount)
         } catch {
             try? FileManager.default.removeItem(at: url)
             throw error

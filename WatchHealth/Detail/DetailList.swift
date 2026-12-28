@@ -74,7 +74,7 @@ struct DetailList<Content: View>: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(MetricFormatter.sampleTime(sample.endDate, includingSeconds: true))
                     .font(.subheadline)
-                Text(sample.sourceName).font(.caption).foregroundStyle(.secondary)
+                Text(sample.sourceLabel).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Text([parts.main, parts.detail].filter { !$0.isEmpty }.joined(separator: " "))

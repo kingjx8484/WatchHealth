@@ -50,23 +50,10 @@ struct TabShell: View {
     var body: some View {
         TabView(selection: $navigation.selection) {
             ForEach(AppTab.allCases) { tab in
-                NavigationStack(path: Binding(get: { navigation[tab] }, set: { navigation[tab] = $0 })) {
-                    Group {
-                        switch tab {
-                        case .today: HomeView()
-                        case .sleep: SleepPage()
-                        case .analysis: AnalysisPage()
-                        case .settings: SettingsPage()
-                        }
-                    }
-                    .toolbar(.hidden, for: .navigationBar)
-                    .navigationDestination(for: DashboardRoute.self) { route in
-                        destination(route).toolbar(.visible, for: .navigationBar)
-                    }
-                }
-                .tint(tab.tint)
-                .toolbar(.hidden, for: .tabBar)
-                .tag(tab)
+                stack(for: tab)
+                    .tint(tab.tint)
+                    .toolbar(.hidden, for: .tabBar)
+                    .tag(tab)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { FloatingTabBar(selection: $navigation.selection) }
@@ -84,6 +71,24 @@ struct TabShell: View {
         }
         .task(id: model.reportRequest(active: scenePhase == .active)) {
             if scenePhase == .active, model.access == .requested { await model.loadDashboard() }
+        }
+    }
+
+    private func stack(for tab: AppTab) -> some View {
+        let path = Binding<[DashboardRoute]>(get: { navigation[tab] }, set: { navigation[tab] = $0 })
+        return NavigationStack(path: path) {
+            Group {
+                switch tab {
+                case .today: HomeView()
+                case .sleep: SleepPage()
+                case .analysis: AnalysisPage()
+                case .settings: SettingsPage()
+                }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: DashboardRoute.self) { route in
+                destination(route).toolbar(.visible, for: .navigationBar)
+            }
         }
     }
 

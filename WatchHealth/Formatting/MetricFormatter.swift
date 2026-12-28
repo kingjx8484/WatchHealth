@@ -93,8 +93,8 @@ enum MetricFormatter {
         guard date.timeIntervalSinceReferenceDate.isFinite else { return "—" }
         let parts = calendar.dateComponents([.hour, .minute, .second], from: date)
         guard let hour = parts.hour, let minute = parts.minute else { return "—" }
-        if includingSeconds, let second = parts.second { return String(format: "%02d:%02d:%02d", hour, minute, second) }
-        return String(format: "%02d:%02d", hour, minute)
+        if includingSeconds, let second = parts.second { return String(format: "%02ld:%02ld:%02ld", hour, minute, second) }
+        return String(format: "%02ld:%02ld", hour, minute)
     }
 
     static func wholeMinutes(_ seconds: TimeInterval) -> Int? {

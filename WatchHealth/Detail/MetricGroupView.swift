@@ -1,3 +1,4 @@
+import HealthKit
 import SwiftUI
 
 enum MetricGroup: String, CaseIterable {
@@ -36,14 +37,19 @@ struct MetricGroupView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     ForEach(group.metrics) { metric in
+                        let permitted = manager.canQuery(metric.sampleType)
                         VStack(spacing: 0) {
                             NavigationLink(value: DashboardRoute.groupMetric(metric.id)) {
-                                MetricCard(metric: metric, snapshot: model.snapshots[metric.id], needsAccess: false)
+                                MetricCard(metric: metric, snapshot: permitted ? model.snapshots[metric.id] : nil,
+                                           needsAccess: !permitted, placeholder: permitted ? "正在读取…" : "等待授权")
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            MetricTrendPanel(metric: metric, manager: manager, period: .month)
-                                .padding([.horizontal, .bottom], 14)
+                            .disabled(!permitted)
+                            if permitted {
+                                MetricTrendPanel(metric: metric, manager: manager, period: .month)
+                                    .padding([.horizontal, .bottom], 14)
+                            }
                         }
                         .background(HealthStyle.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                     }

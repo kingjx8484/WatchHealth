@@ -46,7 +46,8 @@ final class SampleProcessingTests: XCTestCase {
                 XCTAssertEqual(plan.dateOptions, .strictEndDate)
             }
             let pulse = QuantityStatistics(type: HKQuantityType(.heartRate), trend: trend)
-            XCTAssertEqual(pulse.options, trend ? [.discreteAverage, .discreteMin, .discreteMax] : .discreteAverage)
+            let expected: HKStatisticsOptions = trend ? [.discreteAverage, .discreteMin, .discreteMax] : .discreteAverage
+            XCTAssertEqual(pulse.options, expected)
             XCTAssertFalse(pulse.options.contains(.separateBySource))
         }
     }
@@ -104,7 +105,8 @@ final class SampleProcessingTests: XCTestCase {
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Sao_Paulo"))
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2018, month: 11, day: 4, hour: 18)))
         XCTAssertEqual(calendar.component(.hour, from: calendar.startOfDay(for: now)), 1)
-        for (range, day) in [(SampleRange.week, 29), (.month, 6)] {
+        let cases: [(SampleRange, Int)] = [(.week, 29), (.month, 6)]
+        for (range, day) in cases {
             let start = try XCTUnwrap(range.start(at: now, calendar: calendar))
             XCTAssertEqual(start, calendar.date(from: DateComponents(year: 2018, month: 10, day: day, hour: 0)))
         }

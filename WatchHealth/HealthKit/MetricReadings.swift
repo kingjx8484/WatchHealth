@@ -25,10 +25,12 @@ extension HealthKitManager {
 
     func record(_ sample: HKSample, for metric: HealthMetric) throws -> SampleRecord? {
         let value: SampleRecord.Value
+        var seriesCount: Int?
         switch metric.source {
         case .quantity(_, let unit):
             guard let reading = sample as? HKQuantitySample else { return nil }
             value = .quantity(try numericValue(reading.quantity, in: unit))
+            if reading.count > 1 { seriesCount = reading.count }
         case .sleep:
             guard let category = sample as? HKCategorySample else { return nil }
             value = .sleep(category.value)
@@ -38,7 +40,8 @@ extension HealthKitManager {
         }
         return SampleRecord(
             id: sample.uuid, startDate: sample.startDate, endDate: sample.endDate, value: value,
-            deviceName: sample.device?.name ?? sample.device?.model ?? sample.sourceRevision.source.name
+            deviceName: sample.device?.name ?? sample.device?.model ?? sample.sourceRevision.source.name,
+            seriesCount: seriesCount
         )
     }
 

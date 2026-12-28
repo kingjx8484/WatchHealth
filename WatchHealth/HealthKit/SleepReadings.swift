@@ -50,6 +50,14 @@ extension HealthKitManager {
         }
     }
 
+    func comparisonNight(day: Date, at now: Date, calendar: Calendar) async -> QueryResult<SleepData> {
+        await result {
+            guard let window = SleepMode.night.windows(for: day, at: now, calendar: calendar).first else { return nil }
+            let summaries = try await sleepSummaries(in: [window], at: now)
+            return SleepData(summaries: summaries)
+        }
+    }
+
     func sleepVitals(for nights: [SleepSummary]) async -> SleepVitals {
         guard let start = nights.compactMap({ $0.segments.first?.start }).min(),
               let end = nights.first?.segments.last?.end, start < end else { return SleepVitals() }

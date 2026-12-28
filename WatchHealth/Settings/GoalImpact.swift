@@ -84,6 +84,7 @@ extension GoalChange {
         if let previous = data?.score(goal: original.sleep, calendar: calendar),
            let proposed = data?.score(goal: preview.sleep, calendar: calendar) {
             lines.append("该起床日的睡眠参考分：\(previous.total) → \(proposed.total) 分")
+            if let note = data?.stages?.clippedBedtimeNote { lines.append(note) }
         } else {
             lines.append("该起床日暂无可评分的睡眠分期。")
         }

@@ -87,7 +87,7 @@ struct SleepScoreCard: View {
                 DisclosureGroup(isExpanded: $expanded) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("时长：核心睡眠、深睡和快速眼动的合计时长，除以目标（\(MetricFormatter.duration(goal.seconds))），乘 50 后四舍五入，最多 50 分。")
-                        Text("就寝时间：按首次入睡的本地时间，22:00 至次日 00:00 得 30 分。早于或晚于这个时段，每满 6 分钟扣 1 分。")
+                        Text("\(score.bedtimeBasis)22:00 至次日 00:00 得 30 分。早于或晚于这个时段，每满 6 分钟扣 1 分。")
                         Text("中断：从 20 分起算。首次入睡到最后醒来之间，每段清醒扣 2 分，清醒累计每满 5 分钟再扣 1 分。没有记录的间隔不算清醒。")
                         Text("每项最低 0 分。小憩不参与夜间评分。")
                     }

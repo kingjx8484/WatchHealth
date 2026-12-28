@@ -1,7 +1,10 @@
+#if os(watchOS)
 import SwiftUI
 
 struct WatchStatusView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let snapshot: WatchSnapshot
+    let scoreText: String
 
     private var stateColor: Color {
         switch snapshot.state {
@@ -9,30 +12,44 @@ struct WatchStatusView: View {
         case .steady: return .mint
         case .elevated: return .orange
         case .high: return .pink
-        case nil: return .gray
+        case nil: return .secondary
         }
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    recoveryRing
-                    VStack(spacing: 4) {
-                        Text("今日状态").font(.caption2).foregroundStyle(.secondary)
-                        Text(snapshot.stateText).font(.headline).foregroundStyle(stateColor)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .accessibilityElement(children: .combine)
+        VStack(spacing: 8) {
+            if typeSize >= .xLarge {
+                stackedSummary
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        recoveryRing
+                        stateLabel
+                    }.fixedSize()
+                    stackedSummary
                 }
-                metric("睡眠", symbol: "bed.double.fill", color: .indigo, value: snapshot.sleepText)
-                metric("步数", symbol: "figure.walk", color: .mint, value: snapshot.steps.map { "\($0) 步" } ?? "—")
-                Text("更新于 \(snapshot.updatedAt, format: .dateTime.hour().minute())")
-                    .font(.caption2).foregroundStyle(.secondary)
             }
-            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
-            .padding(.horizontal, 4)
+            metric("睡眠", symbol: "bed.double.fill", color: .cyan, value: snapshot.sleepText)
+            metric("步数", symbol: "figure.walk", color: .mint, value: snapshot.stepsText)
+            Text("更新于 \(snapshot.updatedAt, format: .dateTime.hour().minute())")
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .monospacedDigit()
+    }
+
+    private var stateLabel: some View {
+        VStack(spacing: 4) {
+            Text("今日状态").font(.caption2).foregroundStyle(.secondary)
+            Text(snapshot.stateText).font(.headline).foregroundStyle(stateColor)
+        }.accessibilityElement(children: .combine)
+    }
+
+    private var stackedSummary: some View {
+        VStack(spacing: 8) {
+            Text(scoreText).font(.headline).foregroundStyle(.mint)
+            stateLabel
+        }.fixedSize(horizontal: false, vertical: true)
     }
 
     private var recoveryRing: some View {
@@ -49,18 +66,35 @@ struct WatchStatusView: View {
                     .font(.system(.title2, design: .rounded, weight: .bold))
             }
         }
-        .frame(width: 66, height: 66).padding(3)
-        .accessibilityElement(children: .combine)
+        .frame(width: 66, height: 66).padding(3).lineLimit(1).minimumScaleFactor(0.65)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(scoreText))
     }
 
     private func metric(_ title: String, symbol: String, color: Color, value: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol).foregroundStyle(color).frame(width: 20).accessibilityHidden(true)
+        let stacked = VStack(spacing: 3) {
             Text(title).foregroundStyle(.secondary)
-            Spacer(minLength: 2)
             Text(value).fontWeight(.semibold)
+        }.fixedSize(horizontal: false, vertical: true)
+        return Group {
+            if typeSize >= .xLarge {
+                stacked
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Image(systemName: symbol).foregroundStyle(color).frame(width: 20)
+                        Text(title).foregroundStyle(.secondary)
+                        Spacer(minLength: 2)
+                        Text(value).fontWeight(.semibold)
+                    }.fixedSize(horizontal: true, vertical: false)
+                    stacked
+                }
+            }
         }
         .font(.footnote)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(value))
     }
 }
+#endif

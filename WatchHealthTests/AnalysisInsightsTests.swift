@@ -198,7 +198,201 @@ final class AnalysisInsightsTests: XCTestCase {
         XCTAssertEqual(history.series(.sleep, in: .week).points.map(\.value), [7, 7, 4])
         XCTAssertNil(insights(history).debt)
         XCTAssertTrue(insights(history).highlights.isEmpty)
+        XCTAssertTrue(insights(history).emptyMessage?.contains("仍在记录") == true)
+        XCTAssertFalse(insights(history).emptyMessage?.contains("至少需要") == true)
         XCTAssertNil(trend(history, selection: selection).notice)
+    }
+
+    func testDeferredSleepReasonUsesSelectedPeriodAndNeverSuppressesOtherHighlights() {
+        let now = day(0).addingTimeInterval(4 * 3600)
+        let windows = SleepSummary.windows(at: now, count: 8, calendar: calendar)
+        let nights = windows.enumerated().compactMap { index, window -> SleepSummary? in
+            guard index == 0 || index == 1 || index == 7 else { return nil }
+            let start = calendar.startOfDay(for: window.end)
+            let segment = SleepSummary.Segment(stage: .asleepCore, start: start, end: start.addingTimeInterval(7 * 3600))
+            return SleepSummary(segments: [segment], within: window, asOf: now)
+        }
+        let sleepOnly = AnalysisHistory(at: now, calendar: calendar, nights: nights)
+        XCTAssertEqual(sleepOnly.series(.sleep, in: .week).points.map(\.value), [7, 4])
+        XCTAssertEqual(sleepOnly.series(.sleep, in: .month).points.map(\.value), [7, 7, 4])
+        XCTAssertTrue(insights(sleepOnly).emptyMessage?.contains("至少需要 3 天") == true)
+        XCTAssertTrue(insights(sleepOnly, period: .month).emptyMessage?.contains("暂不参与排名") == true)
+        let exercise = [point(-2, 30), point(-1, 30), point(0, 60)]
+        let mixed = AnalysisHistory(at: now, calendar: calendar, daily: [.exercise: exercise], nights: nights)
+        for period in [TrendPeriod.week, .month] {
+            let report = insights(mixed, period: period)
+            XCTAssertNil(report.emptyMessage)
+            XCTAssertNil(report.debt)
+            XCTAssertEqual(report.highlights.map(\.metric), [.exercise])
+            XCTAssertEqual(report.highlights.first?.difference, 30)
+        }
+    }
+
+    func testOngoingSleepOnlyDefersCurrentRowComparisonInBothPeriods() throws {
+        let now = day(0).addingTimeInterval(4 * 3600)
+        for ongoing in [true, false] {
+            let windows = SleepSummary.windows(at: now, count: 3, calendar: calendar)
+            let nights = windows.map { interval -> SleepSummary in
+                let start = calendar.startOfDay(for: interval.end)
+                let end = !ongoing && start == day(0) ? now : start.addingTimeInterval(7 * 3600)
+                return SleepSummary(segments: [.init(stage: .asleepDeep, start: start, end: end)], within: interval, asOf: now)
+            }
+            let history = AnalysisHistory(at: now, calendar: calendar, nights: nights)
+            for period in [TrendPeriod.week, .month] {
+                var selection = AnalysisSelection()
+                selection.metric = .sleep
+                selection.period = period
+                let readings = trend(history, selection: selection).readings(goals: DailyGoals())
+                XCTAssertEqual(readings.recorded, 3)
+                XCTAssertEqual(readings.median, 7)
+                XCTAssertEqual(readings.selection(day(-1))?.difference, 0)
+                for row in [readings.selection(nil), readings.rows.last] {
+                    let today = try XCTUnwrap(row)
+                    XCTAssertEqual(today.value, 4)
+                    XCTAssertEqual(today.difference, ongoing ? nil : -3)
+                    XCTAssertEqual(today.detail?.contains("暂不比较"), ongoing)
+                }
+            }
+        }
+    }
+
+    func testUnfinishedSleepSpanningTwoWakeDaysIsProvisionalOnBothAndExcludedFromSharing() throws {
+        let now = day(0).addingTimeInterval(4 * 3600)
+        let windows = SleepSummary.windows(at: now, count: 4, calendar: calendar)
+        let segments: [SleepSummary.Segment] = [
+            .init(stage: .asleepCore, start: day(-1).addingTimeInterval(4 * 3600), end: now.addingTimeInterval(60)),
+            .init(stage: .asleepCore, start: day(-2), end: day(-2).addingTimeInterval(6 * 3600)),
+            .init(stage: .asleepCore, start: day(-3), end: day(-3).addingTimeInterval(6 * 3600))
+        ]
+        let nights = windows.map { SleepSummary(segments: segments, within: $0, asOf: now) }
+        let history = AnalysisHistory(at: now, calendar: calendar, daily: [.exercise: [point(-1, 0)]], nights: nights)
+        var selection = AnalysisSelection()
+        selection.metric = .sleep
+        let readings = trend(history, selection: selection).readings(goals: DailyGoals())
+        XCTAssertEqual(readings.rows.compactMap(\.value), [6, 6, 8, 10])
+        for offset in [-1, 0] {
+            let row = try XCTUnwrap(readings.selection(day(offset)))
+            XCTAssertEqual(row.day, day(offset))
+            XCTAssertNil(row.difference)
+            XCTAssertTrue(row.detail?.contains("暂不比较") == true)
+        }
+        let weekly = try XCTUnwrap(WeeklyReport.row(for: .sleep, history: history))
+        XCTAssertEqual(weekly.days, 2)
+        XCTAssertEqual(weekly.median, 6)
+        XCTAssertEqual(WeeklyReport.row(for: .exercise, history: history)?.median, 0)
+
+        let current = try XCTUnwrap(windows.first)
+        let masked = segments + [SleepSummary.Segment(stage: .awake, start: current.start, end: now)]
+        let maskedNights = windows.map { SleepSummary(segments: masked, within: $0, asOf: now) }
+        let earlier = AnalysisHistory(at: now, calendar: calendar, nights: maskedNights)
+        XCTAssertFalse(earlier.sleepOngoing)
+        XCTAssertEqual(earlier.series(.sleep, in: .week).points.map(\.value), [6, 6, 8])
+        XCTAssertTrue(insights(earlier).highlights.isEmpty)
+        XCTAssertTrue(insights(earlier).emptyMessage?.contains("暂不参与排名") == true)
+        XCTAssertTrue(insights(earlier, period: .month).emptyMessage?.contains("暂不参与排名") == true)
+        XCTAssertEqual(WeeklyReport.row(for: .sleep, history: earlier), weekly)
+    }
+
+    func testNoticeExplanationDescribesTodayAndPositiveValuesEvenWithoutNotice() {
+        let note = AnalysisComparison.noticeRule(for: .exercise)
+        for term in ["今日值", "中位数", "均为正", "30 分钟", "零值", "3 天"] {
+            XCTAssertTrue(note.contains(term))
+        }
+        XCTAssertTrue(AnalysisComparison.noticeRule(for: .sleep).contains("仍在记录"))
+        XCTAssertTrue(AnalysisComparison.noticeRule(for: .variability).contains("20%"))
+    }
+
+    func testNoticeReasonsSeparateAbsentTodayFromTooFewDaysAndUnavailableHistory() {
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        let partial = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: [point(-1, 40), point(0, 90)]])
+        let missing = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: [point(-3, 40), point(-2, 40), point(-1, 90)]])
+        XCTAssertTrue(trend(partial, selection: selection).noticeReason?.contains("只有 2 天") == true)
+        XCTAssertTrue(trend(missing, selection: selection).noticeReason?.contains("今天无有效读数") == true)
+        for history in [AnalysisHistory(at: day(0), calendar: calendar),
+                        AnalysisHistory(at: day(0), calendar: calendar, pending: [.exercise]),
+                        AnalysisHistory(at: day(0), calendar: calendar, failed: [.exercise])] {
+            let report = trend(history, selection: selection)
+            XCTAssertNotNil(report.message)
+            XCTAssertNil(report.noticeReason)
+            XCTAssertNil(report.notice)
+        }
+        XCTAssertNil(trend(partial, selection: selection, access: .failed).noticeReason)
+    }
+
+    func testZeroMedianAndZeroTodayExplainDifferentReasonsWhileCountingBothAsRecords() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(-2, 40), point(-1, 40), point(0, 0)],
+            .daylight: [point(-2, 0), point(-1, 0), point(0, 40)]
+        ], failed: [.resting])
+        var selection = AnalysisSelection()
+        for metric in [AnalysisMetric.exercise, .daylight] {
+            selection.metric = metric
+            let report = trend(history, selection: selection)
+            XCTAssertEqual(report.series.points.count, 3)
+            XCTAssertNil(report.notice)
+            let reason = metric == .exercise ? "今日值为零" : "中位数为零"
+            XCTAssertTrue(report.noticeReason?.contains(reason) == true)
+        }
+    }
+
+    func testNoticeUsesRawMinutesNearThresholdAndExplainsDismissalWithoutChangingHighlights() {
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        func history(_ today: Double) -> AnalysisHistory {
+            AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: [point(-2, 45), point(-1, 45), point(0, today)]])
+        }
+        let almost = trend(history(74.999), selection: selection)
+        XCTAssertEqual(MetricFormatter.trendNumber(almost.series.points.last?.value), "75")
+        XCTAssertNil(almost.notice)
+        XCTAssertTrue(almost.noticeReason?.contains("未达到 30 分钟") == true)
+        let exact = trend(history(75), selection: selection)
+        XCTAssertEqual(exact.notice?.difference, 30)
+        XCTAssertNil(exact.noticeReason)
+        selection.dismissedNoticeDay = day(0)
+        let dismissed = trend(history(75), selection: selection)
+        XCTAssertNil(dismissed.notice)
+        XCTAssertTrue(dismissed.noticeReason?.contains("已关闭") == true)
+        XCTAssertEqual(insights(history(75)).highlights.first?.difference, 30)
+        XCTAssertTrue(dismissed.noticeRule.contains("近 7 天"))
+        selection.period = .month
+        XCTAssertTrue(trend(history(75), selection: selection).noticeRule.contains("近 30 天"))
+        XCTAssertNotNil(trend(history(75), selection: selection).notice)
+    }
+
+    func testOneSecondAtCrossMidnightSleepThresholdAndOngoingAwakeTail() throws {
+        let now = day(0).addingTimeInterval(5 * 3600)
+        let windows = SleepSummary.windows(at: now, count: 3, calendar: calendar)
+        func history(seconds: TimeInterval, ongoing: Bool) -> AnalysisHistory {
+            let nights = windows.enumerated().map { index, window -> SleepSummary in
+                let end = calendar.startOfDay(for: window.end).addingTimeInterval(5 * 3600)
+                let current = index == 0
+                let start = end.addingTimeInterval(current ? -seconds : -7 * 3600)
+                var segments = [SleepSummary.Segment(stage: .asleepCore, start: start,
+                                                     end: current && ongoing ? end.addingTimeInterval(120) : end)]
+                if current && ongoing {
+                    segments.append(.init(stage: .awake, start: end.addingTimeInterval(-60), end: end.addingTimeInterval(60)))
+                }
+                return SleepSummary(segments: segments, within: window, asOf: now)
+            }
+            return AnalysisHistory(at: now, calendar: calendar, nights: nights)
+        }
+        var selection = AnalysisSelection()
+        selection.metric = .sleep
+        let justInside = trend(history(seconds: 21601, ongoing: false), selection: selection)
+        XCTAssertNil(justInside.notice)
+        XCTAssertTrue(justInside.noticeReason?.contains("60 分钟") == true)
+        let exact = trend(history(seconds: 21600, ongoing: false), selection: selection)
+        XCTAssertEqual(exact.notice?.difference, -1)
+        let active = history(seconds: 21600, ongoing: true)
+        let report = trend(active, selection: selection)
+        XCTAssertNil(report.notice)
+        XCTAssertTrue(report.noticeReason?.contains("仍在记录") == true)
+        XCTAssertEqual(report.series.points.count, 3)
+        XCTAssertNil(report.readings(goals: DailyGoals()).rows.last?.difference)
+        let weekly = try XCTUnwrap(WeeklyReport(history: active, selected: [.sleep], calendar: calendar))
+        XCTAssertEqual(weekly.rows.first?.days, 2)
+        XCTAssertEqual(weekly.rows.first?.median, 7)
     }
 
     func testNoticeThresholdsIncludeBothDirectionsAtBoundaryButNotJustInside() throws {

@@ -91,6 +91,7 @@ struct SleepVitals: Sendable {
         case pending = "待授权"
     }
     let comparisons: [SleepVital: VitalComparison]
+    private let mediansByNight: [Date: [SleepVital: Double]]
     private(set) var failed: Set<SleepVital> = []
     private(set) var pending: Set<SleepVital> = []
 
@@ -113,14 +114,24 @@ struct SleepVitals: Sendable {
         }
     }
 
+    func medians(for night: SleepSummary) -> [SleepVital: Double]? {
+        mediansByNight[night.id]
+    }
+
     init(newestFirst nights: [SleepSummary] = [], samples: [SleepVital: [TimedReading]] = [:]) {
         let ordered = Array(nights.prefix(RecoveryReport.historyDays + 1).reversed())
         var results: [SleepVital: VitalComparison] = [:]
+        var medians: [Date: [SleepVital: Double]] = [:]
+        for night in ordered { medians[night.id] = [:] }
         for vital in SleepVital.allCases {
             let values = vital.nightlyMedians(samples[vital] ?? [], oldestFirst: ordered)
             results[vital] = VitalComparison(newestFirst: Array(values.reversed()))
+            for (night, value) in zip(ordered, values) {
+                if let value { medians[night.id]?[vital] = value }
+            }
         }
         comparisons = results
+        mediansByNight = medians
     }
 
     init(newestFirst nights: [SleepSummary], results: [SleepVital: QueryResult<[TimedReading]>],
@@ -137,16 +148,20 @@ struct SleepData: Sendable {
     let mode: SleepMode
     let stages: SleepStages?
     let hasUnstagedSleep: Bool
+    let awakeOnly: Bool
     let debtDurations: [TimeInterval?]
-    let vitalNights: [SleepSummary]
+    let nightSummaries: [SleepSummary]
+    var vitalNights: [SleepSummary] { stages == nil ? [] : nightSummaries }
 
     init(summaries: [SleepSummary], mode: SleepMode = .night) {
         let stages = SleepStages(newestFirst: summaries)
         self.mode = mode
         self.stages = stages
-        hasUnstagedSleep = summaries.first?.hasUnstagedSleep == true
+        let first = summaries.first
+        hasUnstagedSleep = first?.hasUnstagedSleep == true
+        awakeOnly = stages == nil && first?.hasUnstagedSleep == false && first?.hasAwakeStage == true
         debtDurations = mode == .night ? summaries.prefix(SleepDebt.windowNights).map { $0.isOngoing ? nil : $0.recordedSleepDuration } : []
-        vitalNights = mode == .night && stages != nil ? summaries : []
+        nightSummaries = mode == .night ? summaries : []
     }
 
     func score(goal: SleepGoal, calendar: Calendar) -> SleepScore? {

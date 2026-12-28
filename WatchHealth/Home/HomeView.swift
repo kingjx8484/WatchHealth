@@ -9,8 +9,8 @@ struct HomeView: View {
     var body: some View {
         let cards = TodayCards(readings: model.readings, day: DashboardDay(at: Date()), access: model.access,
                                refreshing: model.isRefreshing, counts: model.log.counts,
-                               goals: model.goals.values)
-        let layout = TodayLayout(cards: cards, hasPendingTypes: model.authorization.hasPendingTypes,
+                               goals: model.goals.values, pendingReadIDs: model.manager?.pendingReadIDs ?? [])
+        let layout = TodayLayout(cards: cards, hasPendingTypes: !cards.pendingReadIDs.isEmpty,
                                  baselineDismissed: baselineDismissed, syncMessage: model.syncMessage)
         DashboardPage(tab: .today) {
             RecoveryHeader(date: model.log.date, cards: cards, showsSummary: layout.showsSummary)
@@ -45,10 +45,11 @@ struct HomeView: View {
                 Button {
                     Task { await model.refresh(requestAccess: true) }
                 } label: {
-                    Text(TodayLayout.connectionAction).font(.subheadline.bold())
+                    Text(TodayLayout.connectionAction).font(.subheadline.bold()).foregroundStyle(.white)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                .tint(AppTab.today.start)
                 .disabled(!model.authorization.canRequest)
             }
         }
@@ -76,9 +77,11 @@ private struct MetricGrid: View {
     }
 
     private func heading(_ title: String, note: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
+        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+        return layout {
             Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            Spacer()
+            if typeSize < .xxLarge { Spacer() }
             Text(note).font(.caption).foregroundStyle(HealthStyle.muted)
         }
         .padding(.horizontal, 3)
@@ -87,10 +90,10 @@ private struct MetricGrid: View {
     private func grid(_ metrics: [HealthMetric], bodyCards: Bool) -> some View {
         LazyVGrid(columns: columns, spacing: 12) {
             ForEach(metrics) { metric in
-                let pending = model.manager?.pendingReadIDs.contains(metric.id) == true
+                let pending = cards.pendingReadIDs.contains(metric.id)
                 NavigationLink(value: DashboardRoute(metric: metric)) {
                     let snapshot = pending ? nil : cards.readings.snapshots[metric.id]
-                    let placeholder = pending ? "等待授权" : cards.metricPlaceholder(for: metric)
+                    let placeholder = cards.metricPlaceholder(for: metric)
                     if bodyCards {
                         BodyMetricCard(metric: metric, snapshot: snapshot, history: pending ? nil : cards.readings.dashboard?.history[metric.id],
                                        placeholder: placeholder, canOpen: cards.access == .requested && !pending,

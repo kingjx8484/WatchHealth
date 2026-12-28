@@ -85,7 +85,7 @@ struct NightReading: Sendable {
             return NightReading(
                 hrv: medians.0, heartRate: medians.1, seconds: seconds,
                 restorativeShare: seconds.map { restorative / $0 }, isOngoing: night.isOngoing,
-                hasUnstagedSleep: night.hasUnstagedSleep, hasAwakeStage: night.segments.contains { $0.stage == .awake }
+                hasUnstagedSleep: night.hasUnstagedSleep, hasAwakeStage: night.hasAwakeStage
             )
         }
     }

@@ -23,6 +23,65 @@ final class TodayCardsTests: XCTestCase {
         TodayCards(readings: data, day: day, access: access, refreshing: refreshing, counts: counts)
     }
 
+    func testPendingSleepExplainsSummaryWithoutHidingReadableSteps() {
+        var data = readings()
+        data.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = quantity(500, .steps)
+        let view = TodayCards(readings: data, day: day, access: .requested, refreshing: false, counts: CheckIns(),
+                              pendingReadIDs: [HealthMetric.sleep.id])
+        XCTAssertEqual(view.habits.steps.value, 500)
+        XCTAssertEqual(view.recoveryMessage, "睡眠记录待授权。")
+        XCTAssertEqual(view.stateMessage, view.recoveryMessage)
+        XCTAssertEqual(view.sleepCaption, view.recoveryMessage)
+        XCTAssertEqual(view.metricPlaceholder(for: .sleep), "等待授权")
+        XCTAssertTrue(view.habitNote?.contains("待授权") == true)
+        XCTAssertFalse(view.showsBuilding)
+    }
+
+    func testPendingActivitySummaryOnlyBlocksHabitsWhenExerciseFallbackIsMissing() {
+        var data = readings()
+        let exercise = HKQuantityTypeIdentifier.appleExerciseTime.rawValue
+        let pending: Set<String> = [HKObjectType.activitySummaryType().identifier]
+        func view() -> TodayCards {
+            TodayCards(readings: data, day: day, access: .requested, refreshing: false, counts: CheckIns(), pendingReadIDs: pending)
+        }
+        data.snapshots[exercise] = MetricSnapshot(latest: .empty, today: .empty)
+        XCTAssertTrue(view().habitNote?.contains("待授权") == true)
+        XCTAssertNil(view().habits.exercise.value)
+        data.snapshots[exercise] = MetricSnapshot(latest: .empty, today: .failed)
+        for note in [view().habitNote, view().activityNote] {
+            XCTAssertTrue(note?.contains("待授权") == true)
+            XCTAssertTrue(note?.contains("读取失败") == true)
+        }
+        data.snapshots[exercise] = quantity(0, .minutes)
+        XCTAssertEqual(view().habits.exercise.value, 0)
+        XCTAssertFalse(view().habitNote?.contains("待授权") == true)
+        XCTAssertTrue(view().activityNote?.contains("待授权") == true)
+    }
+
+    func testRestingPermissionOnlyBlocksStateNotRecovery() {
+        var data = populated()
+        let identifier = HKQuantityTypeIdentifier.restingHeartRate.rawValue
+        data.snapshots[identifier] = MetricSnapshot(latest: .empty, today: .empty)
+        let view = TodayCards(readings: data, day: day, access: .requested, refreshing: false, counts: CheckIns(),
+                              pendingReadIDs: [identifier])
+        XCTAssertNil(view.state)
+        XCTAssertEqual(view.stateMessage, "静息心率待授权。")
+        XCTAssertNotNil(view.report.score)
+        XCTAssertEqual(view.recoveryMessage, cards(data).recoveryMessage)
+        XCTAssertFalse(cards(data).stateMessage.contains("待授权"))
+    }
+
+    func testUnrelatedPendingTypeDoesNotReplaceFailureOrEmptySleepMessage() {
+        for dashboard in [Dashboard(), Dashboard(failedRecovery: [HealthMetric.sleep.id])] {
+            let data = readings(dashboard)
+            let view = TodayCards(readings: data, day: day, access: .requested, refreshing: false, counts: CheckIns(),
+                                  pendingReadIDs: [HKQuantityTypeIdentifier.bodyMass.rawValue])
+            XCTAssertEqual(view.recoveryMessage, cards(data).recoveryMessage)
+            XCTAssertEqual(view.recoveryMessage.contains("失败"), !dashboard.failedRecovery.isEmpty)
+            XCTAssertFalse(view.baselineMessage.contains("待授权"))
+        }
+    }
+
     private func populated() -> TodayReadings {
         let current = NightReading(hrv: 55, heartRate: 58, seconds: 28800, restorativeShare: 0.4)
         let older = Array(repeating: NightReading(hrv: 50, heartRate: 60), count: 14)

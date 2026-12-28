@@ -60,19 +60,24 @@ struct BodyMetricCard: View {
                 }
                 let parts = sample.map { MetricFormatter.value($0.value) }
                 ReadingLine(value: parts?.main ?? "—", unit: parts?.detail ?? "", unitFont: .caption2)
-                chart.frame(height: chartHeight).overlay {
-                    if let historyMessage, identifier != .oxygenSaturation {
+                if identifier == .oxygenSaturation || identifier == .vo2Max {
+                    if number != nil { chart.frame(minHeight: chartHeight) }
+                    if let historyMessage {
                         Text(historyMessage).font(.caption2).foregroundStyle(HealthStyle.muted)
-                            .padding(.horizontal, 5).background(HealthStyle.surface)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if identifier == .vo2Max, number != nil {
+                        Text("最新值分段").font(.caption2).foregroundStyle(HealthStyle.muted)
                     }
-                }
-                if identifier == .oxygenSaturation {
-                    Text(historyMessage ?? "最新值刻度").font(.caption2).foregroundStyle(HealthStyle.muted)
-                } else if identifier == .vo2Max {
-                    Text("最新值分段").font(.caption2).foregroundStyle(HealthStyle.muted)
-                } else if historyMessage == nil, let summary = history?.weekSummary(for: metric) {
-                    Text(summary).font(.caption2).foregroundStyle(HealthStyle.muted)
-                        .fixedSize(horizontal: false, vertical: true)
+                } else if let historyMessage {
+                    Text(historyMessage).font(.caption2).foregroundStyle(HealthStyle.muted)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: chartHeight)
+                } else {
+                    chart.frame(height: chartHeight)
+                    if let summary = history?.weekSummary(for: metric) {
+                        Text(summary).font(.caption2).foregroundStyle(HealthStyle.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Text(time).font(.caption2).foregroundStyle(HealthStyle.muted).minimumScaleFactor(0.75)
                 if let sample {
@@ -94,31 +99,34 @@ struct BodyMetricCard: View {
         let values = history?.week ?? []
         switch identifier {
         case .heartRateVariabilitySDNN, .respiratoryRate, .heartRateRecoveryOneMinute:
-            Sparkline(values: values, color: tint, style: .bars)
+            Sparkline(values: values, color: tint, style: .bars).equatable()
         case .restingHeartRate:
-            Sparkline(values: values, color: tint, baseline: history?.baseline)
+            Sparkline(values: values, color: tint, baseline: history?.baseline).equatable()
         case .appleSleepingWristTemperature:
-            Sparkline(values: values, color: tint, style: .dots, baseline: history?.baseline)
+            Sparkline(values: values, color: tint, style: .dots, baseline: history?.baseline).equatable()
         case .walkingHeartRateAverage:
-            Sparkline(values: values, color: tint, style: .dashed)
+            Sparkline(values: values, color: tint, style: .dashed).equatable()
         case .oxygenSaturation:
+            let reference = (history?.baseline).map { "常态 \(MetricFormatter.number($0))%" }
             VStack(spacing: 2) {
                 RangeLocator(value: number, reference: history?.baseline, range: 85...100, color: tint)
-                HStack(spacing: 0) {
+                HStack(spacing: 4) {
                     Text("85%")
-                    Spacer(minLength: 1)
-                    if let reference = history?.baseline, number != nil {
-                        Text("常态 \(MetricFormatter.number(reference))%")
-                    }
-                    Spacer(minLength: 1)
+                    Spacer(minLength: 0)
                     Text("100%")
                 }
-                .font(.caption2).foregroundStyle(HealthStyle.muted).minimumScaleFactor(0.65)
+                if let reference {
+                    Text(reference).fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .font(.caption2).foregroundStyle(HealthStyle.muted)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("血氧刻度，85% 至 100%")
+            .accessibilityValue(Text(reference ?? ""))
         case .vo2Max:
             UptakeScale(selected: OxygenUptakeBand(value: number))
         default:
-            Sparkline(values: values, color: tint)
+            Sparkline(values: values, color: tint).equatable()
         }
     }
 }

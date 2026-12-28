@@ -3,30 +3,26 @@ import SwiftUI
 
 @MainActor
 struct SleepPage: View {
-    private struct Request: Equatable {
-        let report: ReportRequest?
-        let day: Date
-        let mode: SleepMode
-    }
-
     @Environment(HomeModel.self) private var home
     @Environment(\.scenePhase) private var scenePhase
     @State private var mode = SleepMode.night
     @State private var selection = SleepSelection()
     @State private var boundary: (report: ReportRequest, failed: Bool)?
-    @State private var loaded: (request: Request, result: QueryResult<SleepData>)?
-    @State private var loadedVitals: (request: Request, value: SleepVitals)?
+    @State private var loaded: (request: SleepRequest, result: QueryResult<SleepData>, readAt: Date)?
+    @State private var loadedVitals: (request: SleepRequest, value: SleepVitals)?
     @State private var scoreExpanded = false
+    @State private var choosingDate = false
+    @State private var comparing = false
 
     private var sleepAccess: SleepAccess {
         guard let manager = home.manager else { return .hidden }
         return SleepAccess(access: home.access, pendingReadIDs: manager.pendingReadIDs)
     }
 
-    private func currentRequest(at now: Date, calendar: Calendar, scope: ReportVersions.Scope = .sleep) -> Request {
+    private func currentRequest(at now: Date, calendar: Calendar, scope: ReportVersions.Scope = .sleep) -> SleepRequest {
         let active = scenePhase == .active && sleepAccess == .readable
-        return Request(report: home.reportRequest(active: active, at: now, calendar: calendar, scope: scope),
-                       day: selection.day(at: now, calendar: calendar), mode: mode)
+        return SleepRequest(report: home.reportRequest(active: active, at: now, calendar: calendar, scope: scope),
+                            day: selection.day(at: now, calendar: calendar), mode: mode)
     }
 
     var body: some View {
@@ -41,25 +37,30 @@ struct SleepPage: View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         let request = currentRequest(at: now, calendar: calendar)
-        let response: QueryResult<SleepData>? = loaded?.request == request ? loaded?.result : nil
+        let current = loaded?.request == request ? loaded : nil
+        let response = current?.result
+        let readAt = current?.readAt ?? now
         let data = response?.payload
         let stages = data?.stages
         let goal = home.goals.values.sleep
         let score = data?.score(goal: goal, calendar: calendar)
-        let vitalRequest: Request? = data?.vitalNights.isEmpty == false
+        let vitalRequest: SleepRequest? = data?.vitalNights.isEmpty == false
             ? currentRequest(at: now, calendar: calendar, scope: .vitals) : nil
         let vitals: SleepVitals? = loadedVitals?.request == vitalRequest ? loadedVitals?.value : nil
         let historyReady = boundary?.report == request.report && boundary?.failed == false
+        let dateRange = selection.pickerRange(historyReady: historyReady, at: now, calendar: calendar)
+        let empty = SleepEmptyState(result: response, mode: mode, day: request.day, at: readAt, calendar: calendar)
         DashboardPage(tab: .sleep) {
             SleepHeader(mode: $mode, selection: $selection, date: request.day, today: today,
-                        historyReady: historyReady,
+                        historyReady: historyReady, canChooseDate: dateRange != nil, choosingDate: $choosingDate,
                         stages: stages, score: score, scoreCaption: SleepScore.caption(for: response, mode: mode),
                         conclusion: vitals?.conclusion) { target in
                 if target == .score { scoreExpanded = true }
                 withAnimation { proxy.scrollTo(target, anchor: .top) }
             }
         } content: {
-            if home.needsAccessGuide || home.readings.snapshots[HealthMetric.sleep.id]?.hasReadableData == false {
+            if (sleepAccess != .readable || (stages == nil && empty.suggestsAccessCheck)) &&
+                (home.needsAccessGuide || home.readings.snapshots[HealthMetric.sleep.id]?.isEmpty == true) {
                 HealthAccessPanel()
             }
             if sleepAccess == .pending {
@@ -74,11 +75,17 @@ struct SleepPage: View {
                     if let note = stages.summary.boundaryNote {
                         Text(note).font(.footnote).foregroundStyle(HealthStyle.muted)
                     }
-                    SleepStagesCard(stages: stages, mode: mode)
+                    SleepStagesCard(stages: stages, mode: mode).id(stages.summary.endDate)
                 } else {
-                    emptyCard(response, day: request.day, now: now, calendar: calendar)
+                    emptyCard(empty, day: request.day, now: readAt, calendar: calendar)
                 }
                 if mode == .night {
+                    if dateRange != nil, response != nil {
+                        Button { comparing = true } label: {
+                            Label("两晚对比", systemImage: "calendar.badge.clock")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }.buttonStyle(.bordered)
+                    }
                     if stages?.summary.isOngoing == true {
                         Text("记录结束后再计算参考分、睡眠债和建议。")
                             .font(.subheadline).foregroundStyle(HealthStyle.muted)
@@ -101,6 +108,25 @@ struct SleepPage: View {
             }
         }
         .foregroundStyle(HealthStyle.ink)
+        .sheet(isPresented: $choosingDate) {
+            if let dateRange {
+                SleepDateSheet(day: request.day, range: dateRange, mode: mode) { chosen in
+                    let current = Date()
+                    guard request == currentRequest(at: current, calendar: .current), historyReady else { return }
+                    selection.select(chosen, at: current, calendar: calendar)
+                }
+            }
+        }
+        .sheet(isPresented: $comparing) {
+            if let report = request.report, let response, let dateRange, request.mode == .night {
+                SleepComparisonView(selectedDay: request.day, selected: response, range: dateRange, report: report,
+                                    vitals: vitals)
+            }
+        }
+        .onChange(of: request) {
+            choosingDate = false
+            comparing = false
+        }
         .onChange(of: request.day) { scoreExpanded = false }
         .refreshable { await home.refresh() }
         .task { await home.refreshIfDayChanged() }
@@ -123,43 +149,87 @@ struct SleepPage: View {
         boundary = (report, false)
     }
 
-    private func loadSleep(for request: Request) async {
+    private func loadSleep(for request: SleepRequest) async {
         guard !Task.isCancelled else { return }
         guard let report = request.report, let manager = home.manager else {
             loaded = nil
             return
         }
-        let result = await manager.sleepData(mode: request.mode, day: request.day, at: Date(), calendar: report.calendar)
-        guard !Task.isCancelled, request == currentRequest(at: Date(), calendar: .current) else { return }
-        loaded = (request, result)
+        let readAt = Date()
+        let result = await manager.sleepData(mode: request.mode, day: request.day, at: readAt, calendar: report.calendar)
+        guard request.accepts(current: currentRequest(at: Date(), calendar: .current), cancelled: Task.isCancelled) else { return }
+        loaded = (request, result, readAt)
     }
 
-    private func loadVitals(for vitalRequest: Request?, data: SleepData?) async {
+    private func loadVitals(for vitalRequest: SleepRequest?, data: SleepData?) async {
         guard let vitalRequest, let data, let manager = home.manager, !Task.isCancelled else {
             if !Task.isCancelled { loadedVitals = nil }
             return
         }
         let readings = await manager.sleepVitals(for: data.vitalNights)
-        guard !Task.isCancelled, vitalRequest == currentRequest(at: Date(), calendar: .current, scope: .vitals) else { return }
+        let current = currentRequest(at: Date(), calendar: .current, scope: .vitals)
+        guard vitalRequest.accepts(current: current, cancelled: Task.isCancelled) else { return }
         loadedVitals = (vitalRequest, readings)
     }
 
-    private func emptyCard(_ result: QueryResult<SleepData>?, day: Date, now: Date, calendar: Calendar) -> some View {
+    private func emptyCard(_ state: SleepEmptyState, day: Date, now: Date, calendar: Calendar) -> some View {
         HealthCard {
             VStack(alignment: .leading, spacing: 12) {
                 CardHeading(title: mode.rawValue, symbol: mode == .night ? "moon.fill" : "sun.max.fill", color: HealthStyle.purple)
-                switch result {
-                case .none:
-                    ProgressView("正在读取睡眠记录…")
-                case .some(.failed):
-                    Text("睡眠记录读取失败，请解锁设备后下拉重试。")
-                default:
-                    Text(mode.emptyMessage(hasUnstagedSleep: result?.payload?.hasUnstagedSleep == true))
+                if state == .loading {
+                    ProgressView(state.message(mode: mode))
+                } else {
+                    Text(state.message(mode: mode))
+                }
+                if state != .loading && state != .failed && state != .beforeNap {
                     Text(mode.windowDescription(for: day, at: now, calendar: calendar))
+                }
+                if state.suggestsAccessCheck {
                     Text("如果已有记录，请在“健康”中检查读取权限。")
                 }
             }
             .font(.subheadline).foregroundStyle(HealthStyle.muted)
+        }
+    }
+}
+
+struct SleepDateSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: Date
+    let range: ClosedRange<Date>
+    let mode: SleepMode
+    let excludedDay: Date?
+    let confirm: (Date) -> Void
+
+    init(day: Date, range: ClosedRange<Date>, mode: SleepMode, excludedDay: Date? = nil, confirm: @escaping (Date) -> Void) {
+        _draft = State(initialValue: day)
+        self.range = range
+        self.mode = mode
+        self.excludedDay = excludedDay
+        self.confirm = confirm
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                DatePicker("选择日期", selection: $draft, in: range, displayedComponents: .date)
+                    .datePickerStyle(.graphical).environment(\.locale, Locale(identifier: "zh_CN"))
+                if excludedDay != nil { Text("请选择与所选晚不同的起床日。").font(.footnote) }
+                Text("夜间按本地起床日统计，小憩按当天统计。可选范围内不一定每天都有记录。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            .navigationTitle(excludedDay != nil ? "选择对照晚" : (mode == .night ? "选择起床日" : "选择小憩日期"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认") {
+                        confirm(draft)
+                        dismiss()
+                    }
+                    .disabled(excludedDay.map { Calendar.current.isDate($0, inSameDayAs: draft) } ?? false)
+                }
+            }
         }
     }
 }
@@ -171,6 +241,8 @@ private struct SleepHeader: View {
     let date: Date
     let today: Date
     let historyReady: Bool
+    let canChooseDate: Bool
+    @Binding var choosingDate: Bool
     let stages: SleepStages?
     let score: SleepScore?
     let scoreCaption: String?
@@ -216,7 +288,7 @@ private struct SleepHeader: View {
                             if stages.summary.clippedStart { Text(stages.startLabel).font(.caption) }
                             Text(MetricFormatter.clock(span.start))
                             Image(systemName: "arrow.right").font(.caption)
-                            if stages.summary.clippedEnd { Text(stages.endLabel).font(.caption) }
+                            if stages.summary.clippedEnd || stages.summary.isOngoing { Text(stages.endLabel).font(.caption) }
                             Text(MetricFormatter.clock(span.end))
                         }
                         .font(.headline).monospacedDigit().foregroundStyle(lavender)
@@ -296,8 +368,16 @@ private struct SleepHeader: View {
         return layout {
             HStack(spacing: 0) {
                 pageButton(.previous)
-                Text(date.formatted(.dateTime.year().month().day().weekday().locale(Locale(identifier: "zh_CN"))))
+                Button { choosingDate = true } label: {
+                    HStack(spacing: 4) {
+                        Text(date.formatted(.dateTime.year().month().day().weekday().locale(Locale(identifier: "zh_CN"))))
+                        if canChooseDate { Image(systemName: "calendar").accessibilityHidden(true) }
+                    }
                     .font(.subheadline.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.68)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .disabled(!canChooseDate)
+                .accessibilityHint(canChooseDate ? "选择睡眠日期" : "")
                 pageButton(.next)
             }
             if typeSize < .xxLarge { Spacer(minLength: 0) }
@@ -311,7 +391,7 @@ private struct SleepHeader: View {
     }
 
     private func pageButton(_ direction: SleepSelection.Direction) -> some View {
-        let enabled = (direction == .next || historyReady) && selection.canMove(direction, at: today, calendar: .current)
+        let enabled = historyReady && selection.canMove(direction, at: today, calendar: .current)
         return Button {
             selection.move(direction, at: Date(), calendar: .current)
         } label: {

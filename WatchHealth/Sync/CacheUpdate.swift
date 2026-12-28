@@ -3,7 +3,11 @@ import Foundation
 enum SyncPass {
     case foreground, maintenance, observer
 
-    func readsSnapshot(visible: Bool) -> Bool { visible && self != .maintenance }
+    func readsSnapshot(visible: Bool, existing: MetricSnapshot? = nil) -> Bool {
+        guard visible, self != .maintenance else { return false }
+        guard self == .foreground, let existing else { return true }
+        return !existing.latest.hasValue || existing.today.didFail
+    }
     var waitsForCache: Bool { self != .foreground }
 }
 

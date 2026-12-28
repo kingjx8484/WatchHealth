@@ -131,7 +131,7 @@ struct DashboardPage<Header: View, Content: View>: View {
                     .padding(.top, 14)
                     .padding(.bottom, 54)
                     .frame(maxWidth: .infinity)
-                    .background { HeaderBackdrop(tab: tab) }
+                    .background { HeaderBackdrop(tab: tab).equatable() }
                 VStack(alignment: .leading, spacing: 16) { content }
                     .frame(maxWidth: 620, alignment: .leading)
                     .padding(.horizontal, 16)
@@ -155,13 +155,14 @@ struct DashboardPage<Header: View, Content: View>: View {
     }
 }
 
-private struct HeaderBackdrop: View {
+private struct HeaderBackdrop: View, Equatable {
     let tab: AppTab
 
     var body: some View {
         ZStack {
             LinearGradient(colors: [tab.start, tab.end], startPoint: .top, endPoint: .bottom)
             Canvas { context, size in
+                var pattern = Path()
                 if tab == .sleep {
                     for index in 1...48 {
                         let horizontal = CGFloat((index * 73) % 101) / 101
@@ -169,18 +170,18 @@ private struct HeaderBackdrop: View {
                         let radius: CGFloat = index.isMultiple(of: 6) ? 3 : 1.6
                         let dot = CGRect(x: size.width * horizontal, y: size.height * vertical,
                                          width: radius, height: radius)
-                        context.fill(Path(ellipseIn: dot), with: .color(.white.opacity(0.58)))
+                        pattern.addEllipse(in: dot)
                     }
+                    context.fill(pattern, with: .color(.white.opacity(0.58)))
                 } else {
                     for index in 0..<12 {
                         let shift = CGFloat(index) * 12
-                        var wave = Path()
-                        wave.move(to: CGPoint(x: -10, y: size.height * 0.7 + shift))
-                        wave.addCurve(to: CGPoint(x: size.width + 10, y: shift - 20),
-                                      control1: CGPoint(x: size.width * 0.7, y: size.height + shift),
-                                      control2: CGPoint(x: size.width * 0.65, y: shift + 15))
-                        context.stroke(wave, with: .color(.white.opacity(0.085)), lineWidth: 1)
+                        pattern.move(to: CGPoint(x: -10, y: size.height * 0.7 + shift))
+                        pattern.addCurve(to: CGPoint(x: size.width + 10, y: shift - 20),
+                                         control1: CGPoint(x: size.width * 0.7, y: size.height + shift),
+                                         control2: CGPoint(x: size.width * 0.65, y: shift + 15))
                     }
+                    context.stroke(pattern, with: .color(.white.opacity(0.085)), lineWidth: 1)
                 }
             }
         }

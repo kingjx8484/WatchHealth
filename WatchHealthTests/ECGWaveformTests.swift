@@ -2,6 +2,15 @@ import XCTest
 @testable import WatchHealth
 
 final class ECGWaveformTests: XCTestCase {
+    func testChartEqualityTracksVoltageAndTimeNotJustPointIdentifiers() {
+        let first = ECGWaveform.Point(seconds: 0, millivolts: -0.1)
+        let last = ECGWaveform.Point(seconds: 1, millivolts: 0.4)
+        let waveform = ECGWaveform(measurements: [first, last])
+        XCTAssertEqual(waveform, ECGWaveform(measurements: [last, first]))
+        XCTAssertNotEqual(waveform, ECGWaveform(measurements: [first, .init(seconds: 1, millivolts: 0.5)]))
+        XCTAssertNotEqual(waveform, ECGWaveform(measurements: [first, .init(seconds: 2, millivolts: 0.4)]))
+    }
+
     func testShortSeriesIsSortedWithoutDroppingPoints() {
         let waveform = ECGWaveform(measurements: [
             .init(seconds: 1, millivolts: 0.1), .init(seconds: 0, millivolts: -0.2)

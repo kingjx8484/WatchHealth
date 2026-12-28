@@ -4,6 +4,30 @@ import XCTest
 @testable import WatchHealth
 
 final class ExportEncoderTests: XCTestCase {
+    func testStartupCleanupOnlyRemovesPreviousExportDirectory() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? manager.removeItem(at: root) }
+        let old = root.appendingPathComponent("WatchHealth-Exports", isDirectory: true)
+        try manager.createDirectory(at: old, withIntermediateDirectories: true)
+        let other = root.appendingPathComponent("其他文件")
+        try Data([1]).write(to: old.appendingPathComponent("测试.partial"))
+        try Data([2]).write(to: other)
+        XCTAssertEqual(ExportFile.cleanPreviousExports(in: root), old)
+        XCTAssertFalse(manager.fileExists(atPath: old.path))
+        XCTAssertEqual(try Data(contentsOf: other), Data([2]))
+    }
+
+    func testRepeatedExportDirectoryAccessKeepsCurrentStagingFiles() throws {
+        let first = try ExportFile.temporaryURL()
+        defer { try? FileManager.default.removeItem(at: first) }
+        try Data([3]).write(to: first)
+        let second = try ExportFile.temporaryURL()
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(first.deletingLastPathComponent(), second.deletingLastPathComponent())
+        XCTAssertEqual(try Data(contentsOf: first), Data([3]))
+    }
+
     func testExportPagesRemoveAllStagedFiles() throws {
         let before = Set((try? FileManager.default.contentsOfDirectory(at: ExportFile.directory,
                                                                         includingPropertiesForKeys: nil)) ?? [])

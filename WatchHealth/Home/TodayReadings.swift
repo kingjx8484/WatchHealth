@@ -26,7 +26,7 @@ struct TodayReadings {
     }
 
     var readableCount: Int {
-        let count = snapshots.values.filter(\.hasReadableData).count
+        let count = snapshots.values.reduce(0) { $0 + ($1.hasReadableData ? 1 : 0) }
         return count + (dashboard?.activity.readableTypeCount ?? 0)
     }
 
@@ -37,8 +37,9 @@ struct TodayReadings {
     }
 
     var hasReadableContent: Bool {
-        if readableCount > 0 { return true }
+        if snapshots.values.contains(where: \.hasReadableData) { return true }
         guard let dashboard else { return false }
+        if dashboard.activity.readableTypeCount > 0 { return true }
         let report = dashboard.recovery
         return report.night.seconds != nil || report.night.hasUnstagedSleep || report.night.hasAwakeStage
             || report.sleepBaselineSeconds != nil || report.baselineDays > 0 || report.pulseBaselineDays > 0
@@ -123,10 +124,12 @@ struct TodayCards {
     let state: DailyState?
     let rings: ActivityRings
     let habits: DailyHabits
+    let pendingReadIDs: Set<String>
 
     init(readings: TodayReadings, day: DashboardDay, access: HealthAccess, refreshing: Bool, counts: CheckIns,
-         goals: DailyGoals = DailyGoals()) {
+         goals: DailyGoals = DailyGoals(), pendingReadIDs: Set<String> = []) {
         self.access = access
+        self.pendingReadIDs = access == .requested ? pendingReadIDs : []
         self.refreshing = refreshing
         let visible = readings.visible(for: day, access: access)
         self.readings = visible
@@ -153,12 +156,24 @@ struct TodayCards {
 
     var dashboardMessage: String? {
         if let accessMessage { return accessMessage }
+        if pendingReadIDs.contains(HealthMetric.sleep.id) { return "睡眠记录待授权。" }
         guard let dashboard = readings.dashboard else { return "正在读取…" }
         return dashboard.failedRecovery.contains(HealthMetric.sleep.id) ? "睡眠分期读取失败，请下拉重试。" : nil
     }
 
     private func failedNight(_ identifier: HKQuantityTypeIdentifier) -> Bool {
         readings.dashboard?.failedRecovery.contains(identifier.rawValue) == true
+    }
+
+    private func pending(_ identifier: HKQuantityTypeIdentifier) -> Bool {
+        pendingReadIDs.contains(identifier.rawValue)
+    }
+
+    private var pendingNightInputs: [String] {
+        var names: [String] = []
+        if pending(.heartRateVariabilitySDNN) { names.append("夜间心率变异性") }
+        if pending(.heartRate) { names.append("睡眠心率") }
+        return names
     }
 
     func historyMessage(for metric: HealthMetric) -> String? {
@@ -174,6 +189,7 @@ struct TodayCards {
 
     var baselineMessage: String {
         if let dashboardMessage { return dashboardMessage }
+        if pending(.heartRateVariabilitySDNN) { return "夜间心率变异性待授权。" }
         if failedNight(.heartRateVariabilitySDNN) { return "夜间心率变异性读取失败，请下拉重试。" }
         guard report.baselineDays > 0 else { return "暂无夜间心率变异性记录" }
         return "已有 \(report.baselineDays) 天记录 / \(RecoveryReport.targetDays) 天"
@@ -183,7 +199,9 @@ struct TodayCards {
         !dismissed && report.baselineDays < RecoveryReport.targetDays
     }
 
-    var showsBuilding: Bool { dashboardMessage == nil && report.isBuilding && !report.night.isOngoing }
+    var showsBuilding: Bool {
+        dashboardMessage == nil && pendingNightInputs.isEmpty && report.isBuilding && !report.night.isOngoing
+    }
 
     var buildingReason: String? {
         guard showsBuilding else { return nil }
@@ -215,6 +233,10 @@ struct TodayCards {
             if report.night.hasAwakeStage { return "昨夜仅有清醒分期，无法估算恢复分。" }
             return "昨夜暂无可读的睡眠记录。"
         }
+        if !pendingNightInputs.isEmpty {
+            let failed = readings.dashboard?.failedRecovery.isEmpty == false ? "另有指标读取失败，请下拉重试。" : ""
+            return pendingNightInputs.joined(separator: "、") + "待授权，恢复分仅按可用项估算。" + failed
+        }
         if readings.dashboard?.failedRecovery.isEmpty == false {
             return "部分夜间指标读取失败，分数仅按可用项估算，请下拉重试。"
         }
@@ -237,6 +259,7 @@ struct TodayCards {
     }
 
     var hrvCaption: String {
+        if pending(.heartRateVariabilitySDNN) { return "心率变异性待授权" }
         if failedNight(.heartRateVariabilitySDNN) { return "读取失败，请下拉重试" }
         guard report.night.hrv != nil else { return dashboardMessage ?? "暂无夜间记录" }
         if report.night.isOngoing { return "截至目前" }
@@ -244,6 +267,7 @@ struct TodayCards {
     }
 
     var pulseCaption: String {
+        if pending(.heartRate) { return "心率待授权" }
         if failedNight(.heartRate) { return "读取失败，请下拉重试" }
         guard report.night.heartRate != nil else { return dashboardMessage ?? "暂无睡眠心率" }
         if report.night.isOngoing { return "截至目前" }
@@ -269,6 +293,8 @@ struct TodayCards {
         let resting = HKQuantityTypeIdentifier.restingHeartRate.rawValue
         if failedNight(.heartRateVariabilitySDNN) || readings.dashboard?.failedHistory.contains(resting) == true
             || readings.snapshots[resting]?.today.didFail == true { return "状态指标读取失败，请下拉重试。" }
+        if pending(.heartRateVariabilitySDNN) { return "夜间心率变异性待授权。" }
+        if pending(.restingHeartRate) { return "静息心率待授权。" }
         if report.hrvChange == nil { return "等待夜间心率变异性和个人基线。" }
         if refreshing && readings.snapshots[resting] == nil { return "正在读取今日静息心率…" }
         if DashboardMath.positive(readings.today(.restingHeartRate)) == nil { return "今天暂无可读的静息心率。" }
@@ -280,11 +306,14 @@ struct TodayCards {
         if let accessMessage { return accessMessage }
         var metrics: [HKQuantityTypeIdentifier] = [.stepCount, .timeInDaylight]
         if habits.exercise.value == nil { metrics.append(.appleExerciseTime) }
-        if readings.dashboard?.failedRecovery.contains(HealthMetric.sleep.id) == true ||
+        let waiting = pendingReadIDs.contains(HealthMetric.sleep.id) || metrics.contains(where: { pending($0) }) ||
+            (habits.exercise.value == nil && pendingReadIDs.contains(HKObjectType.activitySummaryType().identifier))
+        let failed = readings.dashboard?.failedRecovery.contains(HealthMetric.sleep.id) == true ||
             (habits.exercise.value == nil && readings.dashboard?.activity.summaryFailed == true) ||
-            metrics.contains(where: { readings.snapshots[$0.rawValue]?.today.didFail == true }) {
-            return "部分习惯读取失败，请下拉重试。"
-        }
+            metrics.contains(where: { readings.snapshots[$0.rawValue]?.today.didFail == true })
+        if waiting && failed { return "部分习惯指标待授权，另有读取失败的项目，请下拉重试。" }
+        if waiting { return "部分习惯指标待授权，已读取的记录仍会显示。" }
+        if failed { return "部分习惯读取失败，请下拉重试。" }
         if readings.dashboard == nil || (refreshing && metrics.contains { readings.snapshots[$0.rawValue] == nil }) {
             return "正在读取今日习惯…"
         }
@@ -301,9 +330,13 @@ struct TodayCards {
         var missing: [HKQuantityTypeIdentifier] = []
         if !rings.usesMoveTime && rings.move.value == nil { missing.append(.activeEnergyBurned) }
         if rings.exercise.value == nil { missing.append(.appleExerciseTime) }
-        if dashboard.activity.failed || missing.contains(where: { readings.snapshots[$0.rawValue]?.today.didFail == true }) {
-            return "部分活动读取失败，请解锁后下拉重试。"
-        }
+        let waiting = missing.contains(where: { pending($0) }) ||
+            (rings.stand.value == nil && pendingReadIDs.contains(HKCategoryTypeIdentifier.appleStandHour.rawValue)) ||
+            pendingReadIDs.contains(HKObjectType.activitySummaryType().identifier)
+        let failed = dashboard.activity.failed || missing.contains(where: { readings.snapshots[$0.rawValue]?.today.didFail == true })
+        if waiting && failed { return "部分活动指标待授权，另有读取失败的项目，请解锁后下拉重试。" }
+        if waiting { return "部分活动指标待授权。" }
+        if failed { return "部分活动读取失败，请解锁后下拉重试。" }
         if refreshing && missing.contains(where: { readings.snapshots[$0.rawValue] == nil }) {
             return "正在读取今日活动…"
         }
@@ -316,6 +349,7 @@ struct TodayCards {
 
     func metricPlaceholder(for metric: HealthMetric) -> String {
         if let accessMessage { return accessMessage }
+        if pendingReadIDs.contains(metric.id) { return "等待授权" }
         guard let snapshot = readings.snapshots[metric.id] else { return refreshing ? "正在读取…" : "暂无可读记录" }
         if case .failed = snapshot.latest { return "读取失败，请下拉重试" }
         return "暂无可读记录"

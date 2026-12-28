@@ -30,7 +30,7 @@ struct MetricGroupView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 if let manager = model.manager, model.reportRequest(active: scenePhase == .active) != nil {
-                    if model.needsAccessGuide || group.metrics.allSatisfy({ model.snapshots[$0.id]?.hasReadableData == false }) {
+                    if model.needsAccessGuide || group.metrics.allSatisfy({ model.snapshots[$0.id]?.isEmpty == true }) {
                         HealthAccessPanel()
                     }
                     Text("最新采样与最近 30 天趋势")

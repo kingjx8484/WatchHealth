@@ -39,7 +39,7 @@ struct ECGDetailView: View {
         List {
             switch record?.visible(for: request) {
             case .none: ProgressView("正在读取心电图…")
-            case .some(.empty): Text("这条记录已不可读，请检查健康权限。").foregroundStyle(.secondary)
+            case .some(.empty): Text("暂无可读的心电图记录，记录可能已移除或未开放读取。").foregroundStyle(.secondary)
             case .some(.failed): Button("读取失败，点击重试") { attempt += 1 }
             case .some(.value(let recording)):
                 Section("记录信息") {
@@ -62,7 +62,7 @@ struct ECGDetailView: View {
         case .none: ProgressView("正在读取电压…")
         case .some(.empty): Text("这条记录没有可读的电压数据").foregroundStyle(.secondary)
         case .some(.failed): Button("波形读取失败，点击重试") { attempt += 1 }
-        case .some(.value(let data)): waveformChart(data)
+        case .some(.value(let data)): ECGWaveformChart(data: data).equatable()
         }
     }
 
@@ -78,23 +78,28 @@ struct ECGDetailView: View {
         guard !Task.isCancelled else { return }
         waveform = DetailResponse(request: request, result: response)
     }
+}
 
-    private func waveformChart(_ data: ECGWaveform) -> some View {
+private struct ECGWaveformChart: View, Equatable {
+    let data: ECGWaveform
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("电压（毫伏）")
             Chart(data.points) { point in
                 if data.points.count == 1 {
                     PointMark(x: .value("时间（秒）", point.seconds), y: .value("电压（毫伏）", point.millivolts))
-                        .foregroundStyle(.pink)
+                        .foregroundStyle(HealthStyle.rose)
                 } else {
                     LineMark(x: .value("时间（秒）", point.seconds), y: .value("电压（毫伏）", point.millivolts))
                         .lineStyle(StrokeStyle(lineWidth: 1.2))
-                        .foregroundStyle(.pink)
+                        .foregroundStyle(HealthStyle.rose)
                 }
             }
             .chartScrollableAxes(.horizontal)
             .chartXVisibleDomain(length: 5.0)
             .frame(height: 230)
+            .accessibilityLabel("心电图波形，横轴为时间，单位秒，纵轴为电压，单位毫伏")
             Text("时间（秒） · 左右滑动查看波形")
             if data.originalCount > data.points.count {
                 Text("原始 \(data.originalCount) 点，抽稀显示 \(data.points.count) 点。")

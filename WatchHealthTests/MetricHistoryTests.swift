@@ -3,6 +3,23 @@ import XCTest
 @testable import WatchHealth
 
 final class MetricHistoryTests: XCTestCase {
+    func testSparklineScaleRequiresAFiniteReadingEvenWithBaseline() {
+        XCTAssertNil(SparklineScale(values: [], baseline: 70))
+        XCTAssertNil(SparklineScale(values: [nil, .nan, .infinity, -.infinity], baseline: 70))
+        let single = SparklineScale(values: [nil, 0, nil], baseline: .infinity)
+        XCTAssertEqual(single?.domain, 0.0...0.0)
+        XCTAssertNil(single?.reference)
+    }
+
+    func testSparklineScaleIncludesReferencesWithoutFillingMissingSlots() throws {
+        let values: [Double?] = [nil, 5, -2, nil, .nan, 1]
+        let above = try XCTUnwrap(SparklineScale(values: values, baseline: 9))
+        XCTAssertEqual(above.domain, -2.0...9.0)
+        XCTAssertEqual(above.reference, 9)
+        XCTAssertEqual(SparklineScale(values: values, baseline: -6)?.domain, -6.0...5.0)
+        XCTAssertEqual(SparklineScale(values: values, baseline: nil)?.domain, -2.0...5.0)
+    }
+
     private let now = Date(timeIntervalSince1970: 1_720_008_000)
 
     private func point(_ day: Date, _ value: Double) -> MetricTrend.Point {

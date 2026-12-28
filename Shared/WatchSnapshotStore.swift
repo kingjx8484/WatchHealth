@@ -1,3 +1,4 @@
+#if os(watchOS)
 import Foundation
 
 enum WatchSnapshotStore {
@@ -13,3 +14,4 @@ enum WatchSnapshotStore {
         defaults?.set(data, forKey: WatchSnapshot.key)
     }
 }
+#endif

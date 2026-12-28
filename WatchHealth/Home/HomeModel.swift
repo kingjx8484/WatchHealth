@@ -16,6 +16,40 @@ struct RefreshQueue {
     }
 }
 
+struct ForegroundSnapshots {
+    let batches: [[HealthMetric]]
+    let blocked: [String]
+
+    init(metrics: [HealthMetric], authorization: ReadAuthorization) {
+        let eligible = metrics.filter { authorization.canQuery($0.id) }
+        blocked = metrics.compactMap { authorization.canQuery($0.id) ? nil : $0.id }
+        batches = HealthReadBatches.split(eligible)
+    }
+}
+
+@MainActor
+final class PassiveAccessCheck {
+    private var pending: Task<ReadAuthorization, Never>?
+
+    func start(_ check: @escaping @Sendable () async -> ReadAuthorization) -> Task<ReadAuthorization, Never> {
+        if let pending, !pending.isCancelled { return pending }
+        let task = Task<ReadAuthorization, Never> { @MainActor [weak self] in
+            guard !Task.isCancelled else { return ReadAuthorization(access: .failed) }
+            let status = await check()
+            guard !Task.isCancelled else { return ReadAuthorization(access: .failed) }
+            self?.pending = nil
+            return status
+        }
+        pending = task
+        return task
+    }
+
+    func cancel() {
+        pending?.cancel()
+        pending = nil
+    }
+}
+
 @MainActor
 @Observable
 final class RefreshCoordinator {
@@ -101,7 +135,10 @@ final class HomeModel {
     private let cache = SampleCache()
     private let delivery = BackgroundDelivery()
     private let watchSender = WatchSnapshotSender()
+    private static let observerDelay = Duration.milliseconds(300)
     @ObservationIgnored private var watchGate = WatchSnapshotGate()
+    @ObservationIgnored private var watchDependencies: Task<Void, Never>?
+    @ObservationIgnored private var foregroundMetricsReady = false
     private var background = BackgroundPreference()
     var backgroundEnabled: Bool { background.enabled }
     private(set) var updatingDelivery = false
@@ -110,6 +147,7 @@ final class HomeModel {
     @ObservationIgnored private var pending: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var signals = SyncSignals()
     private let refreshes = RefreshCoordinator()
+    private let passiveAccess = PassiveAccessCheck()
     private var failedSyncs = Set(UserDefaults.standard.stringArray(forKey: HomeModel.retryKey) ?? []) {
         didSet {
             if failedSyncs != oldValue {
@@ -194,7 +232,7 @@ final class HomeModel {
         if access != .requested {
             guard !isRefreshing else { return }
             let startedIn = generation
-            let status = await manager.accessStatus()
+            let status = await passiveAccess.start { [manager] in await manager.accessStatus() }.value
             guard !Task.isCancelled, !isRefreshing, access != .requested else { return }
             let plan = ObserverRestoration(status: status, enabled: backgroundEnabled, startedIn: startedIn, current: generation)
             guard plan != .ignore else { return }
@@ -224,11 +262,14 @@ final class HomeModel {
     }
 
     func loadDashboard() async {
-        let now = Date()
-        guard canPublish(generation, at: now), let manager, !Task.isCancelled else { return }
+        guard canPublish(generation), let manager, !Task.isCancelled else { return }
         let revision = reports[.dashboard]
         let startedIn = generation
-        let dashboard = await manager.dashboard(at: now)
+        if foregroundMetricsReady {
+            do { try await Task.sleep(for: Self.observerDelay) } catch { return }
+            guard !Task.isCancelled, revision == reports[.dashboard], canPublish(startedIn) else { return }
+        }
+        let dashboard = await manager.dashboard(at: Date())
         guard !Task.isCancelled, revision == reports[.dashboard], canPublish(startedIn) else { return }
         readings.dashboard = dashboard
         if watchGate.finishDashboard(revision: revision) { publishWatchSnapshot() }
@@ -239,6 +280,25 @@ final class HomeModel {
         watchSender.send(snapshot)
     }
 
+    private func scheduleWatchDependencies() {
+        watchDependencies?.cancel()
+        watchSender.invalidate()
+        guard foregroundMetricsReady, let manager else { return }
+        let startedIn = generation
+        let revision = reports[.dashboard]
+        watchDependencies = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: Self.observerDelay) } catch { return }
+            guard let self else { return }
+            let identifiers = [HKQuantityTypeIdentifier.stepCount.rawValue, HKQuantityTypeIdentifier.restingHeartRate.rawValue]
+            for metric in HealthMetric.all where identifiers.contains(metric.id) && manager.canQuery(metric.sampleType) {
+                guard !Task.isCancelled, self.canPublish(startedIn), revision == self.reports[.dashboard] else { return }
+                await self.loadSnapshot(metric, using: manager)
+            }
+            guard !Task.isCancelled, self.canPublish(startedIn), revision == self.reports[.dashboard] else { return }
+            if self.watchGate.finishMetrics(currentRevision: revision) { self.publishWatchSnapshot() }
+        }
+    }
+
     func refreshIfDayChanged() async {
         let now = Date()
         guard !log.isCurrent(at: now) || readings.needsDayRefresh(for: DashboardDay(at: now)) else { return }
@@ -246,6 +306,7 @@ final class HomeModel {
     }
 
     func suspendReadings() {
+        passiveAccess.cancel()
         invalidateReadings()
         refreshes.cancel()
     }
@@ -256,6 +317,10 @@ final class HomeModel {
         for (identifier, work) in pending where !signals.hasObserver(identifier) { work.cancel() }
         exports.discardPrepared()
         generation += 1
+        watchDependencies?.cancel()
+        watchDependencies = nil
+        watchSender.invalidate(resetRefresh: true)
+        foregroundMetricsReady = false
         watchGate = WatchSnapshotGate()
         readings = TodayReadings()
         access = .checking
@@ -263,6 +328,7 @@ final class HomeModel {
 
     func refresh(requestAccess: Bool = false) async {
         guard !Task.isCancelled else { return }
+        if requestAccess { passiveAccess.cancel() }
         invalidateReadings()
         log.load(at: Date())
         guard let manager else {
@@ -286,7 +352,12 @@ final class HomeModel {
             await updateDelivery(.disable, using: source)
             guard startedIn == generation, !Task.isCancelled else { return }
         }
-        let status = await source.accessStatus(requestAccess: requestAccess)
+        let status: ReadAuthorization
+        if requestAccess {
+            status = await source.accessStatus(requestAccess: true)
+        } else {
+            status = await passiveAccess.start { await source.accessStatus() }.value
+        }
         guard startedIn == generation, !Task.isCancelled else { return }
         let manager = applyAuthorization(status, to: source)
         access = status.access
@@ -302,8 +373,9 @@ final class HomeModel {
         }
         guard !refreshes.hasPending else { return }
 
-        log.load(at: now)
+        if !log.isCurrent(at: now) { log.load(at: now) }
         reports.refresh()
+        let foregroundRevision = reports[.dashboard]
         if background.shouldEnable(for: access) {
             if updatingDelivery {
                 installObservers(using: manager)
@@ -311,16 +383,28 @@ final class HomeModel {
                 await updateDelivery(.enable, using: manager)
             }
         }
-        for metric in HealthMetric.all {
-            guard startedIn == generation, !Task.isCancelled, !refreshes.hasPending else { return }
-            guard manager.canQuery(metric.sampleType) else {
-                readings.snapshots[metric.id] = MetricSnapshot(latest: .empty, today: .empty)
-                continue
+        guard canPublish(startedIn), !Task.isCancelled, !refreshes.hasPending else { return }
+        let plan = ForegroundSnapshots(metrics: HealthMetric.all, authorization: manager.readAuthorization)
+        for identifier in plan.blocked {
+            readings.snapshots[identifier] = MetricSnapshot(latest: .empty, today: .empty)
+        }
+        for batch in plan.batches {
+            guard canPublish(startedIn), !Task.isCancelled, !refreshes.hasPending else { return }
+            await withTaskGroup(of: Void.self) { group in
+                for metric in batch {
+                    group.addTask { [self] in
+                        await self.synchronize(metric, pass: .foreground)
+                    }
+                }
             }
-            await synchronize(metric, pass: .foreground)
         }
         guard canPublish(startedIn), !Task.isCancelled, !refreshes.hasPending else { return }
-        if watchGate.finishMetrics(currentRevision: reports[.dashboard]) { publishWatchSnapshot() }
+        foregroundMetricsReady = true
+        if foregroundRevision != reports[.dashboard] {
+            scheduleWatchDependencies()
+        } else if watchGate.finishMetrics(currentRevision: foregroundRevision) {
+            publishWatchSnapshot()
+        }
         maintenance = Task(priority: .utility) { @MainActor [self] in
             for metric in HealthMetric.all {
                 guard canPublish(startedIn), !Task.isCancelled else { return }
@@ -342,7 +426,7 @@ final class HomeModel {
 
     private func synchronize(_ metric: HealthMetric, pass: SyncPass) async {
         guard !Task.isCancelled, let source = manager, source.canQuery(metric.sampleType) else { return }
-        if pass.readsSnapshot(visible: canPublish(generation)) {
+        if pass.readsSnapshot(visible: canPublish(generation), existing: readings.snapshots[metric.id]) {
             if pass == .observer { invalidateReports(for: metric) }
             await loadSnapshot(metric, using: source)
         }
@@ -391,5 +475,6 @@ final class HomeModel {
     private func invalidateReports(for metric: HealthMetric) {
         revisions[metric.id, default: 0] += 1
         reports.invalidate(metric.id)
+        scheduleWatchDependencies()
     }
 }

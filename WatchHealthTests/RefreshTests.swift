@@ -32,6 +32,138 @@ private final class TestDeliveryStore: DeliveryStore {
 
 final class RefreshTests: XCTestCase {
     @MainActor
+    func testOverlappingPassiveChecksShareWorkButNeverCacheACompletedStatus() async {
+        let checks = PassiveAccessCheck()
+        let launch = checks.start { ReadAuthorization(access: .requested, pending: ["合成指标"]) }
+        let foreground = checks.start { ReadAuthorization(access: .failed) }
+        let first = await launch.value
+        let shared = await foreground.value
+        XCTAssertEqual(first.access, .requested)
+        XCTAssertEqual(shared.access, .requested)
+        XCTAssertEqual(shared.pending, ["合成指标"])
+        let next = await checks.start { ReadAuthorization(access: .needsRequest) }.value
+        XCTAssertEqual(next.access, .needsRequest)
+        XCTAssertTrue(next.pending.isEmpty)
+    }
+
+    @MainActor
+    func testCancelledPassiveCheckCannotSupplyAccessToANewSession() async {
+        let checks = PassiveAccessCheck()
+        let old = checks.start { ReadAuthorization(access: .requested) }
+        checks.cancel()
+        let current = checks.start { ReadAuthorization(access: .needsRequest) }
+        let discarded = await old.value
+        let fresh = await current.value
+        XCTAssertTrue(old.isCancelled)
+        XCTAssertEqual(discarded.access, .failed)
+        XCTAssertEqual(fresh.access, .needsRequest)
+    }
+
+    func testReadBatchesPreserveOrderAtExactAndPartialBoundaries() {
+        XCTAssertTrue(HealthReadBatches.split([Int]()).isEmpty)
+        XCTAssertEqual(HealthReadBatches.split(Array(1...6)), [[1, 2, 3], [4, 5, 6]])
+        XCTAssertEqual(HealthReadBatches.split(Array(1...7)), [[1, 2, 3], [4, 5, 6], [7]])
+    }
+
+    @MainActor
+    func testAlreadyCancelledAuthorizationPassDoesNotStartATypeQuery() async {
+        let check = Task<ReadAuthorization, Never> { @MainActor in
+            let types = HealthMetric.all.prefix(4).map { $0.sampleType as HKObjectType }
+            return await ReadAuthorization.checking(types) { _ in
+                XCTFail("已取消的批次不应查询权限")
+                return .unnecessary
+            }
+        }
+        check.cancel()
+        let result = await check.value
+        XCTAssertEqual(result.access, .failed)
+        XCTAssertTrue(result.pending.isEmpty)
+        XCTAssertFalse(result.canQuery(HealthMetric.sleep.id))
+    }
+
+    func testAuthorizationChecksKeepPendingTypesAcrossBatches() async {
+        let types = HealthMetric.all.prefix(7).map { $0.sampleType as HKObjectType }
+        let pending = Set([types[1].identifier, types[6].identifier])
+        let checked = await ReadAuthorization.checking(types) { type in
+            pending.contains(type.identifier) ? .shouldRequest : .unnecessary
+        }
+        XCTAssertEqual(checked.access, .requested)
+        XCTAssertEqual(checked.pending, pending)
+        for type in types { XCTAssertEqual(checked.canQuery(type.identifier), !pending.contains(type.identifier)) }
+    }
+
+    func testEmptyAndAllPendingAuthorizationBatchesBlockReadsForDifferentReasons() async {
+        let empty = await ReadAuthorization.checking([]) { _ in
+            XCTFail("空批次不应发起权限检查")
+            return .unnecessary
+        }
+        XCTAssertEqual(empty.access, .failed)
+        XCTAssertTrue(empty.pending.isEmpty)
+        let metrics = Array(HealthMetric.all.prefix(7))
+        let types = metrics.map { $0.sampleType as HKObjectType }
+        let waiting = await ReadAuthorization.checking(types) { _ in .shouldRequest }
+        XCTAssertEqual(waiting.access, .needsRequest)
+        XCTAssertEqual(waiting.pending, Set(metrics.map(\.id)))
+        for status in [empty, waiting] {
+            let plan = ForegroundSnapshots(metrics: metrics, authorization: status)
+            XCTAssertTrue(plan.batches.isEmpty)
+            XCTAssertEqual(plan.blocked, metrics.map(\.id))
+        }
+    }
+
+    func testAuthorizationCheckErrorCannotAuthorizeSuccessfulSiblings() async {
+        let types = HealthMetric.all.prefix(4).map { $0.sampleType as HKObjectType }
+        let failed = types[3].identifier
+        let checked = await ReadAuthorization.checking(types) { type in
+            if type.identifier == failed { throw CocoaError(.fileReadUnknown) }
+            return .unnecessary
+        }
+        XCTAssertEqual(checked.access, .failed)
+        XCTAssertFalse(types.contains { checked.canQuery($0.identifier) })
+    }
+
+    func testForegroundBatchesExcludePendingMetricsAndKeepTheLastPartialBatch() {
+        let metrics = Array(HealthMetric.all.prefix(6))
+        let pending = Set([metrics[0].id, metrics[4].id])
+        let plan = ForegroundSnapshots(metrics: metrics, authorization: ReadAuthorization(access: .requested, pending: pending))
+        XCTAssertEqual(plan.batches.map(\.count), [3, 1])
+        XCTAssertEqual(plan.batches.flatMap { $0.map(\.id) }, [metrics[1].id, metrics[2].id, metrics[3].id, metrics[5].id])
+        XCTAssertEqual(Set(plan.blocked), pending)
+    }
+
+    func testForegroundBatchesCoverEveryEligibleMetricOnceAndNoneWhenBlocked() {
+        let metrics = HealthMetric.all
+        let plan = ForegroundSnapshots(metrics: metrics, authorization: ReadAuthorization(access: .requested))
+        XCTAssertTrue(plan.batches.allSatisfy { (1...3).contains($0.count) })
+        XCTAssertEqual(plan.batches.flatMap { $0.map(\.id) }, metrics.map(\.id))
+        XCTAssertTrue(plan.blocked.isEmpty)
+        let blocked = ForegroundSnapshots(metrics: metrics, authorization: ReadAuthorization(access: .failed))
+        XCTAssertTrue(blocked.batches.isEmpty)
+        XCTAssertEqual(blocked.blocked, metrics.map(\.id))
+    }
+
+    func testOnlyForegroundReusesSuccessfulObserverSnapshotWithinPreparedDay() {
+        let sample = MetricSample(id: UUID(), value: .quantity(0, .steps), endDate: Date(timeIntervalSince1970: 0),
+                                  sourceName: "测试设备")
+        let success = MetricSnapshot(latest: .value(sample), today: .empty)
+        XCTAssertFalse(SyncPass.foreground.readsSnapshot(visible: true, existing: success))
+        XCTAssertTrue(SyncPass.observer.readsSnapshot(visible: true, existing: success))
+        XCTAssertFalse(SyncPass.maintenance.readsSnapshot(visible: true, existing: success))
+        XCTAssertFalse(SyncPass.foreground.readsSnapshot(visible: false))
+        for snapshot in [MetricSnapshot(latest: .value(sample), today: .failed),
+                         MetricSnapshot(latest: .failed, today: .value(.quantity(0, .steps))),
+                         MetricSnapshot(latest: .empty, today: .empty)] {
+            XCTAssertTrue(SyncPass.foreground.readsSnapshot(visible: true, existing: snapshot))
+        }
+        var readings = TodayReadings()
+        let day = DashboardDay(at: sample.endDate)
+        readings.prepare(for: day, access: .requested)
+        readings.snapshots["测试"] = success
+        readings.prepare(for: day, access: .requested)
+        XCTAssertTrue(SyncPass.foreground.readsSnapshot(visible: true, existing: readings.snapshots["测试"]))
+    }
+
+    @MainActor
     func testChangedTargetsDuringRegistrationReplaceStalePlan() async {
         let store = TestDeliveryStore()
         let delivery = BackgroundDelivery()

@@ -3,8 +3,15 @@ import Foundation
 import SwiftUI
 
 struct MetricTrendChart: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let trend: MetricTrend
+    private let readings: TrendReadings
     @State private var selectedDay: Date?
+
+    init(trend: MetricTrend) {
+        self.trend = trend
+        readings = TrendReadings(days: trend.days, points: trend.points, unit: trend.unit)
+    }
 
     private var showsBars: Bool {
         trend.aggregation == .sum || trend.aggregation == .count
@@ -20,7 +27,6 @@ struct MetricTrendChart: View {
     }
 
     var body: some View {
-        let readings = TrendReadings(days: trend.days, points: trend.points, unit: trend.unit)
         VStack(alignment: .leading, spacing: 14) {
             Text("\(caption)（\(trend.unit)）")
                 .font(.subheadline)
@@ -34,18 +40,20 @@ struct MetricTrendChart: View {
                 if let row = readings.selection(selectedDay) {
                     RuleMark(x: .value("选中日期", row.day, unit: .day))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3])).foregroundStyle(HealthStyle.muted)
+                        .accessibilityHidden(true)
                 }
             }
             .chartXScale(domain: trend.domain)
             .chartYScale(domain: .automatic(includesZero: showsBars))
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                AxisMarks(values: .automatic(desiredCount: typeSize.isAccessibilitySize ? 2 : 5)) { _ in
                     AxisGridLine()
                     AxisValueLabel(format: Date.FormatStyle().month(.defaultDigits).day())
                 }
             }
             .trendSelection($selectedDay, readings: readings, placement: .dayInterval)
-            .frame(height: 210)
+            .frame(height: typeSize.isAccessibilitySize ? 280 : 210)
+            .accessibilityLabel("\(caption)趋势，近 \(trend.days.count) 天，单位\(trend.unit)")
             if let median = readings.median {
                 Text("近 \(trend.days.count) 天有 \(readings.recorded) 天记录 · 本期中位数 \(MetricFormatter.trendNumber(median)) \(trend.unit)")
                     .font(.subheadline)
@@ -61,18 +69,19 @@ struct MetricTrendChart: View {
         let day = PlottableValue<Date>.value("日期", point.day, unit: .day)
         if showsBars {
             BarMark(x: day, y: .value("累计", point.value))
-                .foregroundStyle(Color.teal)
+                .foregroundStyle(HealthStyle.teal)
         } else {
             if let minimum = point.minimum, let maximum = point.maximum {
                 RuleMark(x: day, yStart: .value("最低", minimum), yEnd: .value("最高", maximum))
                     .lineStyle(StrokeStyle(lineWidth: 4, lineCap: .round))
-                    .foregroundStyle(Color.pink.opacity(0.35))
+                    .foregroundStyle(HealthStyle.rose.opacity(0.85))
             }
             let average = PlottableValue<Double>.value("均值", point.value)
             LineMark(x: day, y: average, series: .value("连续记录", point.series))
-                .foregroundStyle(Color.teal)
+                .foregroundStyle(HealthStyle.teal)
             PointMark(x: day, y: average)
-                .foregroundStyle(Color.teal)
+                .foregroundStyle(HealthStyle.teal)
+                .accessibilityHidden(true)
         }
     }
 }

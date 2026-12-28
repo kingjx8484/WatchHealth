@@ -51,6 +51,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.watchhealth.watchkitapp
+        SDKROOT: watchos
+        SUPPORTED_PLATFORMS: watchos watchsimulator
         SWIFT_VERSION: "5.0"
         MARKETING_VERSION: "2.0"
         CURRENT_PROJECT_VERSION: 2
@@ -76,6 +78,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.watchhealth.watchkitapp.complication
+        SDKROOT: watchos
+        SUPPORTED_PLATFORMS: watchos watchsimulator
         SWIFT_VERSION: "5.0"
         MARKETING_VERSION: "2.0"
         CURRENT_PROJECT_VERSION: 2

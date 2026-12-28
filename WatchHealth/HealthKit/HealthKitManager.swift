@@ -5,6 +5,15 @@ enum HealthAccess: Equatable, Sendable {
     case checking, unavailable, needsRequest, requested, failed
 }
 
+enum HealthReadBatches {
+    static func split<Element>(_ items: [Element]) -> [[Element]] {
+        let limit = 3
+        return stride(from: 0, to: items.count, by: limit).map { start in
+            Array(items[start..<min(start + limit, items.count)])
+        }
+    }
+}
+
 struct ReadAuthorization: Sendable {
     let access: HealthAccess
     let pending: Set<String>
@@ -25,6 +34,27 @@ struct ReadAuthorization: Sendable {
 
     func canQuery(_ identifier: String) -> Bool {
         access == .requested && !pending.contains(identifier)
+    }
+
+    static func checking(
+        _ types: [HKObjectType],
+        status: @escaping @Sendable (HKObjectType) async throws -> HKAuthorizationRequestStatus
+    ) async -> ReadAuthorization {
+        var statuses: [String: HKAuthorizationRequestStatus] = [:]
+        for batch in HealthReadBatches.split(types) {
+            guard !Task.isCancelled else { return ReadAuthorization(access: .failed) }
+            await withTaskGroup(of: (String, HKAuthorizationRequestStatus).self) { group in
+                for type in batch {
+                    group.addTask {
+                        let result = (try? await status(type)) ?? .unknown
+                        return (type.identifier, result)
+                    }
+                }
+                for await (identifier, result) in group { statuses[identifier] = result }
+            }
+        }
+        guard !Task.isCancelled else { return ReadAuthorization(access: .failed) }
+        return ReadAuthorization(statuses: statuses)
     }
 }
 
@@ -58,12 +88,10 @@ struct HealthKitManager: Sendable {
             let status = try await store.statusForAuthorizationRequest(toShare: [], read: readTypes)
             switch status {
             case .shouldRequest:
-                var statuses: [String: HKAuthorizationRequestStatus] = [:]
-                for type in readTypes {
+                return await ReadAuthorization.checking(Array(readTypes)) { [store] type in
                     try Task.checkCancellation()
-                    statuses[type.identifier] = (try? await store.statusForAuthorizationRequest(toShare: [], read: [type])) ?? .unknown
+                    return try await store.statusForAuthorizationRequest(toShare: [], read: [type])
                 }
-                return ReadAuthorization(statuses: statuses)
             case .unnecessary: return ReadAuthorization(access: .requested)
             default: return ReadAuthorization(access: .failed)
             }

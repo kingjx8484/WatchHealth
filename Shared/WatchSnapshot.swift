@@ -25,7 +25,7 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
         try JSONEncoder().encode(self)
     }
 
-    fileprivate func hasValidTimestamp(at date: Date) -> Bool {
+    func hasValidTimestamp(at date: Date) -> Bool {
         let offset = updatedAt.timeIntervalSince(date)
         return offset.isFinite && offset <= Self.clockTolerance
     }
@@ -49,14 +49,31 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
     }
 
     var stateText: String { state?.rawValue ?? "暂未评估" }
+    var stepsText: String { steps.map { "\($0) 步" } ?? "暂无记录" }
 
     var sleepText: String {
-        guard let minutes = sleepMinutes else { return "—" }
+        guard let minutes = sleepMinutes else { return "暂无记录" }
         if minutes == 0 { return "不足1分钟" }
         if minutes < 60 { return "\(minutes)分钟" }
         let hours = minutes / 60
         let remainder = minutes % 60
         return remainder == 0 ? "\(hours)小时" : "\(hours)小时\(remainder)分"
+    }
+}
+
+enum WatchReceiveWait: Equatable {
+    case wait(Duration), finished, cancelled, timedOut
+
+    init(elapsed: Duration, activating: Bool, pending: Bool, cancelled: Bool) {
+        guard !cancelled else { self = .cancelled; return }
+        guard activating || pending else { self = .finished; return }
+        let remaining = Duration.seconds(4) - elapsed
+        guard remaining > .zero else { self = .timedOut; return }
+        let delay: Duration
+        if elapsed < .milliseconds(200) { delay = .milliseconds(100) }
+        else if elapsed < .seconds(1) { delay = .milliseconds(250) }
+        else { delay = .milliseconds(500) }
+        self = .wait(min(delay, remaining))
     }
 }
 
@@ -70,7 +87,15 @@ struct WatchSnapshotDisplay: Equatable, Sendable {
             switch self {
             case .waiting: return "请在配对手机上打开应用，下拉刷新“今日”。"
             case .empty: return "请在手机上检查健康记录和读取权限，再刷新“今日”。"
-            case .expired: return "请在手机上刷新“今日”，同步最新记录。"
+            case .expired: return "手表本地日期已变。请在手机上刷新“今日”。"
+            }
+        }
+
+        var complicationHint: String {
+            switch self {
+            case .waiting: return "请打开手机应用"
+            case .empty: return "请检查健康记录"
+            case .expired: return "请用手机刷新"
             }
         }
     }
@@ -104,12 +129,23 @@ struct WatchSnapshotDisplay: Equatable, Sendable {
         return score.map { "恢复分 \($0)" } ?? "暂无恢复分"
     }
 
+    var complicationLabel: String {
+        guard let notice else { return scoreText }
+        return "\(notice.rawValue)。\(notice.hint)"
+    }
+
     var compactText: String {
         switch notice {
         case .waiting: return "待同步"
         case .expired: return "已过期"
-        case .empty, nil: return score.map { String($0) } ?? "暂无"
+        case .empty: return "无数据"
+        case nil: return score.map { String($0) } ?? "暂无分"
         }
+    }
+
+    var compactInlineText: String {
+        if notice != nil { return compactText }
+        return score.map { "恢复 \($0)" } ?? scoreText
     }
 
     static func timeline(snapshot: WatchSnapshot?, at now: Date, calendar: Calendar = .current) -> [WatchSnapshotDisplay] {

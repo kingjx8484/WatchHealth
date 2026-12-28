@@ -17,19 +17,13 @@ private extension SleepStages.Portion {
         }
     }
 
-    var color: Color {
-        switch stage {
-        case .awake: return HealthStyle.amber
-        case .asleepREM: return HealthStyle.aqua
-        case .asleepCore: return HealthStyle.blue
-        default: return HealthStyle.purple
-        }
-    }
+    var color: Color { HealthStyle.sleepStageColor(stage) }
 }
 
 struct SleepStagesCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption) private var laneWidth: CGFloat = 300
+    @State private var expanded = false
     let stages: SleepStages
     let mode: SleepMode
 
@@ -38,13 +32,17 @@ struct SleepStagesCard: View {
             VStack(alignment: .leading, spacing: 16) {
                 CardHeading(title: "睡眠阶段", symbol: "bed.double.fill", color: HealthStyle.purple)
                 if mode == .nap, stages.sessions.count > 1 {
+                    let stacked = typeSize >= .xxLarge
+                    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout())
                     ForEach(stages.sessions, id: \.start) { session in
-                        HStack {
+                        layout {
                             Text("\(MetricFormatter.clock(session.start)) → \(MetricFormatter.clock(session.end))")
-                            Spacer()
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !stacked { Spacer() }
                             Text("小憩时段")
                         }
                         .font(.subheadline).monospacedDigit().foregroundStyle(HealthStyle.muted)
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 if typeSize >= .xxLarge {
@@ -54,6 +52,18 @@ struct SleepStagesCard: View {
                 } else {
                     SleepLanes(stages: stages)
                 }
+                DisclosureGroup("分段明细", isExpanded: $expanded) {
+                    if expanded {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            Text("仅列出统计时段内的分段。无记录间隔不算清醒，也不计入占比。")
+                                .font(.caption).foregroundStyle(HealthStyle.muted)
+                            ForEach(stages.summary.timelineRows(calendar: .current)) { row in
+                                Divider()
+                                SleepSegmentRow(row: row)
+                            }
+                        }.padding(.top, 8)
+                    }
+                }.font(.subheadline.bold())
                 distribution
                 let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: typeSize >= .xxLarge ? 1 : 2)
                 LazyVGrid(columns: columns, spacing: 10) {
@@ -85,15 +95,21 @@ struct SleepStagesCard: View {
     }
 
     private func stageTile(_ portion: SleepStages.Portion) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 5) {
-                Circle().fill(portion.color).frame(width: 8, height: 8)
-                Text(portion.title).font(.subheadline.bold())
-                Spacer(minLength: 0)
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 5))
+        return VStack(alignment: .leading, spacing: 7) {
+            layout {
+                HStack(spacing: 5) {
+                    Circle().fill(portion.color).frame(width: 8, height: 8)
+                    Text(portion.title).font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
+                }
+                if !stacked { Spacer(minLength: 0) }
                 Text("\(portion.displayPercent)%").font(.caption.bold()).foregroundStyle(portion.color)
+                    .fixedSize()
             }
             Text(MetricFormatter.duration(portion.seconds))
                 .font(.system(.title3, design: .rounded, weight: .bold))
+                .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 3) {
                 if let delta = portion.differenceMinutes?.rounded() {
                     let sign = delta > 0 ? "+" : ""
@@ -114,7 +130,7 @@ struct SleepStagesCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(12)
         .background(portion.color.opacity(0.085), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .monospacedDigit().minimumScaleFactor(0.65)
+        .monospacedDigit().fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
     }
 }
@@ -179,9 +195,7 @@ private struct SleepLanes: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("睡眠分期时间线")
-        .accessibilityValue(stages.summary.segments.map { segment in
-            let name = MetricFormatter.sleepStage(segment.stage)
-            return "\(MetricFormatter.clock(segment.start)) 至 \(MetricFormatter.clock(segment.end)) \(name)"
-        }.joined(separator: "，"))
+        .accessibilityValue(stages.summary.timelineDescription)
+        .accessibilityHint("可展开分段明细逐段查看。")
     }
 }

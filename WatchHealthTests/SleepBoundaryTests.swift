@@ -79,6 +79,99 @@ final class SleepBoundaryTests: XCTestCase {
         }
     }
 
+    func testAwakeTailDoesNotFinalizeAnOverlappingNightOrWatchScore() throws {
+        let now = date(420)
+        let window = DateInterval(start: date(-360), end: now)
+        let summary = SleepSummary(segments: [
+            .init(stage: .asleepCore, start: date(-60), end: date(435)),
+            .init(stage: .awake, start: date(418), end: date(423))
+        ], within: window, asOf: now)
+        XCTAssertTrue(summary.isOngoing)
+        XCTAssertFalse(summary.clippedEnd)
+        XCTAssertEqual(summary.asleepDuration, 478 * 60)
+        XCTAssertEqual(summary.duration(for: .awake), 120)
+        let nights = [summary, night([(.asleepCore, 0, 360)], daysAgo: 1)]
+        let data = SleepData(summaries: nights)
+        XCTAssertNil(data.score(goal: SleepGoal(), calendar: calendar))
+        XCTAssertNil(data.debt(goal: SleepGoal()))
+        let report = RecoveryReport(newestFirst: NightReading.aggregate(nights: nights, hrv: [], heartRate: []))
+        XCTAssertNil(report.score)
+        var readings = TodayReadings()
+        readings.prepare(for: DashboardDay(at: now, calendar: calendar), access: .requested)
+        readings.dashboard = Dashboard(recovery: report)
+        for identifier in [HKQuantityTypeIdentifier.stepCount, .restingHeartRate] {
+            readings.snapshots[identifier.rawValue] = MetricSnapshot(latest: .empty, today: .empty)
+        }
+        let snapshot = try XCTUnwrap(WatchSnapshot(readings: readings, access: .requested, at: now, calendar: calendar))
+        XCTAssertEqual(snapshot.sleepMinutes, 478)
+        XCTAssertNil(snapshot.recoveryScore)
+        XCTAssertNil(snapshot.state)
+    }
+
+    func testOneVisibleSecondBeforeAwakeTailDefersScoresOnlyWhileSampleIsUnfinished() {
+        let now = date(420)
+        let window = DateInterval(start: date(-360), end: now)
+        let cases: [(visible: TimeInterval, extensionSeconds: TimeInterval, ongoing: Bool)] = [
+            (0, 1, false), (1, 0, false), (1, 1, true)
+        ]
+        for scenario in cases {
+            let summary = SleepSummary(segments: [
+                .init(stage: .asleepCore, start: date(0), end: date(300)),
+                .init(stage: .asleepDeep, start: date(410).addingTimeInterval(-scenario.visible),
+                      end: now.addingTimeInterval(scenario.extensionSeconds)),
+                .init(stage: .awake, start: date(410), end: date(430))
+            ], within: window, asOf: now)
+            let data = SleepData(summaries: [summary])
+            let (report, _) = Dashboard.aggregateRecovery(sleep: .value([summary]))
+            XCTAssertEqual(summary.asleepDuration, 18000 + scenario.visible)
+            XCTAssertEqual(summary.duration(for: .awake), 600)
+            XCTAssertEqual(summary.isOngoing, scenario.ongoing)
+            XCTAssertEqual(data.score(goal: SleepGoal(), calendar: calendar) == nil, scenario.ongoing)
+            XCTAssertEqual(data.debt(goal: SleepGoal()) == nil, scenario.ongoing)
+            XCTAssertEqual(report.score == nil, scenario.ongoing)
+        }
+    }
+
+    func testFinishedOrFullyMaskedSleepDoesNotDeferEarlierSleep() {
+        let window = DateInterval(start: date(-360), end: date(720))
+        let awake = SleepSummary.Segment(stage: .awake, start: date(410), end: date(800))
+        let earlier = SleepSummary.Segment(stage: .asleepCore, start: date(-60), end: date(400))
+        let covered = SleepSummary.Segment(stage: .asleepCore, start: date(411), end: date(830))
+        for segments in [[awake], [awake, covered], [earlier, awake, covered]] {
+            XCTAssertFalse(SleepSummary(segments: segments, within: window, asOf: date(730)).isOngoing)
+        }
+        for end in [720, 725, 730] {
+            let segment = SleepSummary.Segment(stage: .asleepDeep, start: date(410), end: date(end))
+            XCTAssertFalse(SleepSummary(segments: [segment], within: window, asOf: date(730)).isOngoing)
+        }
+    }
+
+    func testBedtimeExplanationOnlyUsesWindowStartForClippedOnset() throws {
+        let clipped = try XCTUnwrap(SleepData(summaries: [night([(.asleepCore, -380, -330)])]).score(goal: SleepGoal(), calendar: calendar))
+        let exact = try XCTUnwrap(SleepData(summaries: [night([(.asleepCore, -360, -330)])]).score(goal: SleepGoal(), calendar: calendar))
+        let endOnly = try XCTUnwrap(SleepData(summaries: [night([(.asleepCore, 690, 750)])]).score(goal: SleepGoal(), calendar: calendar))
+        XCTAssertEqual(exact.total, clipped.total)
+        XCTAssertTrue(clipped.bedtimeBasis.contains("统计起点"))
+        XCTAssertEqual(exact.bedtimeBasis, endOnly.bedtimeBasis)
+        XCTAssertFalse(exact.bedtimeBasis.contains("代算"))
+    }
+
+    func testClippedBedtimeUsesOneExplanationForScorePreviewAndComparison() throws {
+        let change = GoalChange(setting: .sleep, goals: DailyGoals())
+        let reference = SleepData(summaries: [night([(.asleepCore, -360, -330)], daysAgo: 1)])
+        for start in [-380, -360] {
+            let selected = SleepData(summaries: [night([(.asleepCore, start, -330)])])
+            let score = try XCTUnwrap(selected.score(goal: SleepGoal(), calendar: calendar))
+            let preview = change.sleepImpact(data: selected, through: date(0), today: date(0), calendar: calendar)
+            let comparison = SleepComparison(selected: .value(selected), reference: .value(reference),
+                                             goal: SleepGoal(), calendar: calendar)
+            XCTAssertEqual(preview.contains(score.bedtimeBasis), start < -360)
+            XCTAssertEqual(comparison.selectedNote, start < -360 ? score.bedtimeBasis : nil)
+            XCTAssertNil(comparison.referenceNote)
+            XCTAssertEqual(comparison.rows.last?.difference, 0)
+        }
+    }
+
     func testPagingStopsAtEarliestWakeDayAndAtTodayEvenAfterRepeatedTaps() {
         let now = date(900)
         var page = SleepSelection(firstSleepStart: date(-4 * 1440 + 1080))
@@ -133,7 +226,10 @@ final class SleepBoundaryTests: XCTestCase {
         let absent = SleepData(summaries: [empty, oldNap], mode: .nap)
         XCTAssertNil(absent.stages)
         XCTAssertFalse(absent.hasUnstagedSleep)
-        XCTAssertEqual(absent.mode.emptyMessage(hasUnstagedSleep: absent.hasUnstagedSleep), "这一天暂无可读的小憩记录。")
+        let reason = SleepEmptyState(result: .value(absent), mode: .nap, day: date(0), at: date(1080), calendar: calendar)
+        XCTAssertEqual(reason, .awakeOnly)
+        XCTAssertFalse(reason.suggestsAccessCheck)
+        XCTAssertEqual(SleepEmptyState.noRecords.message(mode: .nap), "这一天暂无可读的小憩记录。")
         let present = SleepData(summaries: [oldNap], mode: .nap)
         XCTAssertNotNil(present.stages)
         for data in [absent, present, SleepData(summaries: [], mode: .nap)] {

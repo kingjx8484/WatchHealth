@@ -12,6 +12,72 @@ final class SleepSummaryTests: XCTestCase {
         )
     }
 
+    func testLongTimelineKeepsEverySegmentButExcludesGapsFromDurationAndDescription() {
+        let window = DateInterval(start: midnight, duration: 8 * 3600)
+        let segments = (0..<240).map { index -> SleepSummary.Segment in
+            let minute = Double(index * 2)
+            return segment(SleepSummary.stages[index % 4], minute, minute + 1)
+        }
+        let summary = SleepSummary(segments: segments, within: window)
+        let rows = summary.timelineRows(calendar: Calendar(identifier: .gregorian))
+        XCTAssertEqual(rows.count, 479)
+        XCTAssertEqual(rows.filter { $0.stage != nil }.map(\.start), segments.map(\.start))
+        for stage in SleepSummary.stages { XCTAssertEqual(summary.duration(for: stage), 3600) }
+        XCTAssertEqual(summary.duration(for: .inBed), 0)
+        XCTAssertEqual(summary.totalDuration, 4 * 3600)
+        XCTAssertEqual(summary.asleepDuration, 3 * 3600)
+        XCTAssertEqual(summary.timelineDescription, "共 240 段，实际睡眠 3 小时")
+    }
+
+    func testTimelineDescriptionDoesNotAnnounceMissingSleepAsZero() {
+        let window = DateInterval(start: midnight, duration: 3600)
+        let awake = SleepSummary(segments: [segment(.awake, 5, 20)], within: window)
+        XCTAssertEqual(awake.timelineDescription, "仅有清醒分期，无法计算实际睡眠时长")
+        XCTAssertNil(awake.recordedSleepDuration)
+        let mixed = SleepSummary(segments: [segment(.awake, 5, 20), segment(.asleepUnspecified, 20, 40)], within: window)
+        XCTAssertTrue(mixed.timelineDescription.contains("没有分期"))
+        XCTAssertFalse(mixed.timelineDescription.contains("仅有清醒"))
+        XCTAssertEqual(mixed.duration(for: .awake), 900)
+        XCTAssertNil(mixed.recordedSleepDuration)
+        let nap = SleepSummary(segments: [segment(.awake, 5, 20)], within: window, forNap: true)
+        XCTAssertEqual(nap.timelineDescription, "暂无可读的睡眠分期")
+        XCTAssertEqual(nap.duration(for: .awake), 0)
+    }
+
+    func testStageTotalsMatchDirectSummationAfterClippingAndNapFiltering() {
+        let window = DateInterval(start: midnight, duration: 3600)
+        let input = [segment(.asleepCore, -5, 12.5), segment(.awake, 1.25, 3.75),
+                     segment(.asleepCore, 6, 15), segment(.awake, 20, 25),
+                     segment(.asleepUnspecified, 25, 30), segment(.asleepDeep, 30, 45),
+                     segment(.asleepREM, 45, 65)]
+        for nap in [false, true] {
+            let summary = SleepSummary(segments: input, within: window, forNap: nap)
+            for stage in SleepSummary.stages {
+                let direct = summary.segments.filter { $0.stage == stage }.reduce(0.0) { $0 + $1.duration }
+                XCTAssertEqual(summary.duration(for: stage), direct, accuracy: 0.0001)
+            }
+            XCTAssertEqual(summary.duration(for: .awake), nap ? 150.0 : 450.0)
+            XCTAssertEqual(summary.duration(for: .asleepUnspecified), 0)
+            XCTAssertEqual(summary.asleepDuration, 2550.0)
+            XCTAssertTrue(summary.clippedStart)
+            XCTAssertTrue(summary.clippedEnd)
+        }
+    }
+
+    func testDeferredTimelineLabelsUseTheRequestedCalendarAndFirstSegmentDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let window = DateInterval(start: midnight.addingTimeInterval(-3600), duration: 7200)
+        let summary = SleepSummary(segments: [segment(.asleepCore, -5, 0), segment(.asleepDeep, 5, 15)], within: window)
+        let original = summary.timelineRows(calendar: calendar)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let shifted = summary.timelineRows(calendar: calendar)
+        XCTAssertEqual(original.last?.timeLabel, "次日 00:05 至 次日 00:15")
+        XCTAssertEqual(shifted.last?.timeLabel, "08:05 至 08:15")
+        XCTAssertEqual(original.first?.timeLabel, "23:55 至 次日 00:00")
+        XCTAssertEqual(original.map(\.id), shifted.map(\.id))
+    }
+
     private func sleepTotals(_ segments: [SleepSummary.Segment], at minute: Double) throws -> (today: String, night: TimeInterval?) {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
@@ -23,6 +89,86 @@ final class SleepSummaryTests: XCTestCase {
         let readings = NightReading.aggregate(nights: [night], hrv: [], heartRate: [])
         let duration = try XCTUnwrap(today.recordedSleepDuration)
         return (MetricFormatter.summary(.value(.sleepDuration(duration)), for: .sleep), readings.first?.seconds)
+    }
+
+    func testTimelineUsesMergedStagesAndOnlyInternalGapsAcrossMidnight() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let window = DateInterval(start: midnight.addingTimeInterval(-3600), end: midnight.addingTimeInterval(3600))
+        let summary = SleepSummary(segments: [segment(.asleepCore, -80, -30), segment(.asleepCore, -30, 10),
+                                              segment(.awake, -5, 5), segment(.asleepREM, 40, 80)], within: window)
+        let rows = summary.timelineRows(calendar: calendar)
+        XCTAssertEqual(rows.map(\.stage), [.asleepCore, .awake, .asleepCore, nil, .asleepREM])
+        XCTAssertEqual(rows.first?.start, window.start)
+        XCTAssertEqual(rows.last?.end, window.end)
+        XCTAssertEqual(rows[1].timeLabel, "23:55 至 次日 00:05")
+        XCTAssertEqual(rows[3].title, "无记录间隔")
+        XCTAssertEqual(rows[3].durationLabel, "30 分钟")
+        XCTAssertEqual(rows.filter { $0.stage != nil }.map(\.start), summary.segments.map(\.start))
+        XCTAssertEqual(summary.duration(for: .awake), 600)
+        XCTAssertEqual(summary.asleepDuration, 4800)
+    }
+
+    func testTimelineSeparatesOneSecondNapAndDoesNotCountIsolatedAwakeTime() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let window = DateInterval(start: midnight.addingTimeInterval(43200), duration: 21600)
+        let summary = SleepSummary(segments: [segment(.asleepCore, 720, 720 + 1.0 / 60),
+                                              segment(.awake, 780, 785), segment(.asleepDeep, 800, 810)],
+                                   within: window, forNap: true)
+        let rows = summary.timelineRows(calendar: calendar)
+        XCTAssertEqual(rows.map(\.stage), [.asleepCore, nil, .asleepDeep])
+        XCTAssertEqual(rows.first?.durationLabel, "1 秒")
+        XCTAssertEqual(rows.first?.timeLabel, "12:00:00 至 12:00:01")
+        XCTAssertEqual(summary.totalDuration, 601)
+        XCTAssertEqual(SleepStages(newestFirst: [summary])?.sessions.count, 2)
+        XCTAssertTrue(SleepSummary(segments: [], within: window).timelineRows(calendar: calendar).isEmpty)
+    }
+
+    func testTimelinePreservesSubsecondStageAndMinuteRemaindersAcrossAGap() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let window = DateInterval(start: midnight, duration: 240)
+        let summary = SleepSummary(segments: [
+            .init(stage: .asleepCore, start: midnight, end: midnight.addingTimeInterval(59)),
+            .init(stage: .asleepDeep, start: midnight.addingTimeInterval(59), end: midnight.addingTimeInterval(119)),
+            .init(stage: .asleepREM, start: midnight.addingTimeInterval(180), end: midnight.addingTimeInterval(180.5))
+        ], within: window)
+        let rows = summary.timelineRows(calendar: calendar)
+        XCTAssertEqual(rows.map(\.stage), [.asleepCore, .asleepDeep, nil, .asleepREM])
+        XCTAssertEqual(rows.map(\.durationLabel), ["59 秒", "1 分钟", "1 分钟 1 秒", "不足 1 秒"])
+        XCTAssertEqual(rows.first(where: { $0.stage == .asleepDeep })?.timeLabel, "00:00:59 至 00:01:59")
+        XCTAssertEqual(summary.asleepDuration, 119.5)
+        XCTAssertEqual(summary.duration(for: .awake), 0)
+    }
+
+    func testSpringClockJumpDoesNotAddAnHourToTheUnrecordedGap() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let start = try XCTUnwrap(calendar.date(from: DateComponents(year: 2024, month: 3, day: 10, hour: 1)))
+        let window = DateInterval(start: start, duration: 5400)
+        let summary = SleepSummary(segments: [
+            .init(stage: .asleepCore, start: start, end: start.addingTimeInterval(1800)),
+            .init(stage: .asleepREM, start: start.addingTimeInterval(3600), end: window.end)
+        ], within: window)
+        let rows = summary.timelineRows(calendar: calendar)
+        let gap = try XCTUnwrap(rows.first { $0.stage == nil })
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(gap.timeLabel, "01:30（UTC-05:00） 至 03:00（UTC-04:00）")
+        XCTAssertEqual(gap.durationLabel, "30 分钟")
+        XCTAssertEqual(summary.totalDuration, 3600)
+    }
+
+    func testTimelineDistinguishesBothOccurrencesOfRepeatedLocalHour() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2024, month: 11, day: 3)))
+        let first = day.addingTimeInterval(5400)
+        let window = DateInterval(start: first, duration: 3600)
+        let summary = SleepSummary(segments: [.init(stage: .asleepDeep, start: first, end: window.end)], within: window)
+        let row = try XCTUnwrap(summary.timelineRows(calendar: calendar).first)
+        XCTAssertEqual(row.durationLabel, "1 小时")
+        XCTAssertEqual(row.timeLabel, "01:30（UTC-04:00） 至 01:30（UTC-05:00）")
     }
 
     func testMoreRecordsCountsOnlyPostMidnightPartOfCrossingSleep() throws {

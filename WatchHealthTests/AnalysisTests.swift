@@ -16,6 +16,27 @@ final class AnalysisTests: XCTestCase {
         MetricTrend.Point(day: day(offset), value: value, minimum: nil, maximum: nil, series: 0)
     }
 
+    func testTrendListUsesSamePeriodMedianAndKeepsEmptyDaysWhenSelectionChanges() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(-8, 60), point(-2, 0), point(0, 20)]
+        ])
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        for period in TrendPeriod.allCases {
+            selection.period = period
+            let result = trend(selection, history: history)
+            let readings = result.readings(goals: DailyGoals())
+            let expected = period == .week ? 10.0 : 20.0
+            XCTAssertEqual(result.series.median, expected)
+            XCTAssertEqual(readings.median, expected)
+            XCTAssertEqual(readings.rows.count, period.rawValue)
+            XCTAssertEqual(readings.recorded, period == .week ? 2 : 3)
+            XCTAssertNil(readings.selection(day(-1))?.difference)
+            XCTAssertEqual(readings.selection(day(-2))?.difference, -expected)
+            XCTAssertEqual(readings.selection(day(0))?.difference, 20 - expected)
+        }
+    }
+
     func testStressInverseMappingClampsAndNeedsPositiveBaseline() {
         let baseline: [Double?] = [nil, 40, 50, 800, .nan, 0]
         let cases: [(Double, Int)] = [(50, 50), (45, 60), (60, 30), (25, 100), (0.1, 100), (80, 0), (49.6, 51)]
@@ -241,6 +262,46 @@ final class AnalysisTests: XCTestCase {
             XCTAssertTrue(empty.series.points.isEmpty)
             XCTAssertFalse(empty.showsAccessGuide)
         }
+    }
+
+    func testGridDifferentiatesZeroMissingPendingAndFailedReadingsForVoiceOver() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: [point(0, 0)]],
+                                      failed: [.variability], pending: [.resting])
+        func reading(_ metric: AnalysisMetric) -> AnalysisGridReading {
+            AnalysisGridReading(metric: metric, period: .week, history: history, access: .requested)
+        }
+        XCTAssertEqual(reading(.exercise).value, "0")
+        XCTAssertEqual(reading(.exercise).unit, "分钟")
+        XCTAssertEqual(reading(.exercise).accessibilityValue, "本期中位数 0 分钟")
+        XCTAssertEqual(reading(.daylight).accessibilityValue, "无记录")
+        XCTAssertEqual(reading(.resting).value, "待授权")
+        XCTAssertEqual(reading(.variability).value, "读取失败")
+        XCTAssertEqual(reading(.stress).accessibilityValue, "读取失败")
+        XCTAssertTrue(reading(.stress).unit.isEmpty)
+    }
+
+    func testGridAccessStatesNeverAnnounceAnOldMedian() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: [point(0, 30)]])
+        let cases: [(HealthAccess, String)] = [(.checking, "读取中"), (.failed, "权限检查失败"),
+                                               (.needsRequest, "待授权"), (.unavailable, "设备不支持")]
+        for (access, message) in cases {
+            let reading = AnalysisGridReading(metric: .exercise, period: .month, history: history, access: access)
+            XCTAssertEqual(reading.accessibilityValue, message)
+            XCTAssertTrue(reading.unit.isEmpty)
+        }
+        XCTAssertEqual(AnalysisGridReading(metric: .sleep, period: .week, history: nil, access: .requested).value, "读取中")
+        XCTAssertEqual(AnalysisGridReading(metric: .stress, period: .week, history: history, access: .requested).value, "记录不足")
+    }
+
+    func testFailedTrendAloneDoesNotSuggestMissingAuthorization() {
+        let failed = AnalysisHistory(at: day(0), calendar: calendar, failed: [.variability])
+        let selection = AnalysisSelection()
+        let result = trend(selection, history: failed)
+        XCTAssertFalse(result.isLoading)
+        XCTAssertFalse(result.showsAccessGuide)
+        XCTAssertTrue(trend(selection, history: failed, needsGuide: true).showsAccessGuide)
+        XCTAssertTrue(trend(selection, history: nil).isLoading)
+        XCTAssertFalse(trend(selection, history: nil, access: .failed).isLoading)
     }
 
     func testTrendLoadingFailureAndInsufficientStressNeverDisplayZero() {

@@ -26,6 +26,7 @@ extension View {
 struct TrendReadingList: View {
     let readings: TrendReadings
     @Binding var selection: Date?
+    @State private var filter = TrendReadings.ExerciseFilter.all
 
     var body: some View {
         let selected = readings.selection(selection)
@@ -46,8 +47,23 @@ struct TrendReadingList: View {
                     .font(.caption).foregroundStyle(HealthStyle.muted)
             }
             DisclosureGroup(readings.exerciseGoal == nil ? "逐日读数" : "锻炼逐日清单") {
+                let visible = readings.rows(matching: filter)
                 VStack(spacing: 0) {
-                    ForEach(Array(readings.rows.reversed())) { item in
+                    if readings.exerciseGoal != nil {
+                        Picker("筛选锻炼日期", selection: $filter) {
+                            ForEach(TrendReadings.ExerciseFilter.allCases, id: \.self) { option in
+                                Text(option.rawValue).tag(option)
+                            }
+                        }.pickerStyle(.menu)
+                        Text("近 \(readings.rows.count) 天中符合筛选的有 \(visible.count) 天。仅筛选清单，今天按读取时的累计分钟判断。")
+                            .font(.caption).foregroundStyle(HealthStyle.muted).padding(.bottom, 8)
+                        if visible.isEmpty {
+                            Text("没有符合筛选条件的日期。").font(.subheadline).padding(.vertical, 8)
+                        } else if let selected, !visible.contains(where: { $0.day == selected.day }) {
+                            Text("图表选中日不在当前筛选结果中。").font(.caption).padding(.bottom, 8)
+                        }
+                    }
+                    ForEach(visible.reversed()) { item in
                         Divider()
                         Button { selection = item.day } label: {
                             HStack {
@@ -67,6 +83,8 @@ struct TrendReadingList: View {
             }
             .font(.subheadline.weight(.medium))
         }
+        .onChange(of: readings.rows.map(\.day)) { filter = .all }
+        .onChange(of: readings.exerciseGoal == nil) { filter = .all }
     }
 
     private func row(_ item: TrendReadings.Row) -> some View {

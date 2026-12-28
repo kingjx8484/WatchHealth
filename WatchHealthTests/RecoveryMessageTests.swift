@@ -36,6 +36,23 @@ final class RecoveryMessageTests: XCTestCase {
         return cards(.value(nights), hrv: .value(hrv), pulse: .value(pulse))
     }
 
+    func testPendingNightInputsRetainPartialRecoveryWithoutInventingMissingBaselines() {
+        for identifier in [HKQuantityTypeIdentifier.heartRateVariabilitySDNN, .heartRate] {
+            let variability = identifier == .heartRateVariabilitySDNN
+            let source = withHistory(hrvDays: variability ? 0 : 14, pulseDays: variability ? 14 : 0,
+                                     currentHRV: !variability, currentPulse: variability)
+            let view = TodayCards(readings: source.readings, day: DashboardDay(at: now, calendar: calendar),
+                                  access: .requested, refreshing: false, counts: CheckIns(), pendingReadIDs: [identifier.rawValue])
+            XCTAssertNotNil(view.report.score)
+            XCTAssertTrue(view.recoveryMessage.contains("待授权"))
+            XCTAssertTrue(view.recoveryMessage.contains("可用项"))
+            XCTAssertTrue((variability ? view.hrvCaption : view.pulseCaption).contains("待授权"))
+            XCTAssertEqual(view.baselineMessage.contains("待授权"), variability)
+            XCTAssertEqual(view.stateMessage.contains("待授权"), variability)
+            XCTAssertNil(view.buildingReason)
+        }
+    }
+
     func testRecoveryBasisAndOneComparisonNoteIncludeRealZeroDifferences() {
         let view = withHistory(hrvDays: 14, pulseDays: 14)
         XCTAssertEqual(view.report.hrvChange, 0)
@@ -157,6 +174,22 @@ final class RecoveryMessageTests: XCTestCase {
         let reason = try XCTUnwrap(partial.buildingReason)
         XCTAssertTrue(reason.contains("读取失败：心率变异性"))
         XCTAssertFalse(reason.contains("心率变异性 0/14"))
+    }
+
+    func testPendingVariabilityAndFailedPulseKeepBothReasonsAndSleepOnlyScore() throws {
+        let source = cards(.value([try summary(.asleepCore)]), pulse: .failed)
+        let view = TodayCards(readings: source.readings, day: DashboardDay(at: now, calendar: calendar),
+                              access: .requested, refreshing: false, counts: CheckIns(),
+                              pendingReadIDs: [HKQuantityTypeIdentifier.heartRateVariabilitySDNN.rawValue])
+        XCTAssertEqual(view.report.night.seconds, 6600)
+        XCTAssertEqual(view.report.score, 13)
+        XCTAssertEqual(view.hrvCaption, "心率变异性待授权")
+        XCTAssertTrue(view.pulseCaption.contains("读取失败"))
+        XCTAssertTrue(view.recoveryMessage.contains("夜间心率变异性待授权"))
+        XCTAssertTrue(view.recoveryMessage.contains("另有指标读取失败"))
+        XCTAssertEqual(view.stateMessage, "夜间心率变异性待授权。")
+        XCTAssertNil(view.recoveryBasis)
+        XCTAssertNil(view.buildingReason)
     }
 
     func testStagedSleepAloneCanScoreWithoutMistakingMissingVitalsForFailure() throws {

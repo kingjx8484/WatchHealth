@@ -2,7 +2,7 @@ import Foundation
 import HealthKit
 
 struct ExportFile: Identifiable, Sendable {
-    static let directory = FileManager.default.temporaryDirectory.appendingPathComponent("WatchHealth-Exports", isDirectory: true)
+    static let directory = cleanPreviousExports(in: FileManager.default.temporaryDirectory)
     let url: URL
     let count: Int
     let aggregateCount: Int
@@ -10,6 +10,12 @@ struct ExportFile: Identifiable, Sendable {
     var metricIDs: Set<String> { Set(sampleIDs.keys) }
     var id: URL { url }
     var isReadable: Bool { FileManager.default.isReadableFile(atPath: url.path) }
+
+    static func cleanPreviousExports(in parent: URL) -> URL {
+        let folder = parent.appendingPathComponent("WatchHealth-Exports", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        return folder
+    }
 
     static func temporaryURL() throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

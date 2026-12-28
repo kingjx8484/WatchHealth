@@ -2,18 +2,21 @@ import Foundation
 import HealthKit
 
 extension HealthKitManager {
-    func analysisHistory(at now: Date, calendar: Calendar) async -> AnalysisHistory {
+    func analysisHistory(at now: Date, calendar: Calendar,
+                         including selected: Set<AnalysisMetric> = Set(AnalysisMetric.allCases)) async -> AnalysisHistory {
         let metrics: [(AnalysisMetric, HKQuantityTypeIdentifier)] = [
             (.variability, .heartRateVariabilitySDNN), (.resting, .restingHeartRate),
             (.exercise, .appleExerciseTime), (.daylight, .timeInDaylight)
         ]
-        async let sleep = sleepNights(at: now, count: TrendPeriod.month.rawValue, calendar: calendar)
+        let needsSleep = selected.contains(.sleep) && canQuery(HealthMetric.sleep.sampleType)
+        async let sleep = analysisNights(enabled: needsSleep, at: now, calendar: calendar)
         var daily: [AnalysisMetric: [MetricTrend.Point]] = [:]
         var failed: Set<AnalysisMetric> = []
         var pending: Set<AnalysisMetric> = []
-        if !canQuery(HealthMetric.sleep.sampleType) { pending.insert(.sleep) }
+        if selected.contains(.sleep) && !needsSleep { pending.insert(.sleep) }
         for (metric, identifier) in metrics {
             guard !Task.isCancelled else { break }
+            guard selected.contains(metric) || (metric == .variability && selected.contains(.stress)) else { continue }
             guard let source = HealthMetric.all.first(where: { $0.id == identifier.rawValue }) else { continue }
             guard canQuery(source.sampleType) else {
                 pending.insert(metric)
@@ -33,5 +36,10 @@ extension HealthKitManager {
         case .empty: break
         }
         return AnalysisHistory(at: now, calendar: calendar, daily: daily, nights: nights, failed: failed, pending: pending)
+    }
+
+    private func analysisNights(enabled: Bool, at now: Date, calendar: Calendar) async -> QueryResult<[SleepSummary]> {
+        guard enabled else { return .empty }
+        return await sleepNights(at: now, count: TrendPeriod.month.rawValue, calendar: calendar)
     }
 }

@@ -13,6 +13,7 @@ struct DetailResponse<Value: Sendable> {
 @MainActor
 struct DetailList<Content: View>: View {
     @Environment(HomeModel.self) private var home
+    @Environment(\.dynamicTypeSize) private var typeSize
     let metric: HealthMetric
     let manager: HealthKitManager
     private let content: Content
@@ -28,7 +29,7 @@ struct DetailList<Content: View>: View {
     var body: some View {
         let request = "\(home.revision(for: metric)):\(attempt)"
         List {
-            if home.needsAccessGuide || home.snapshots[metric.id]?.hasReadableData == false {
+            if home.needsAccessGuide || home.snapshots[metric.id]?.isEmpty == true {
                 HealthAccessPanel().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
             content
@@ -71,16 +72,19 @@ struct DetailList<Content: View>: View {
 
     private func sampleRow(_ sample: MetricSample) -> some View {
         let parts = MetricFormatter.value(sample.value)
-        return HStack {
+        let stacked = typeSize >= .xxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout())
+        return layout {
             VStack(alignment: .leading, spacing: 4) {
                 Text(MetricFormatter.sampleTime(sample.endDate, includingSeconds: true))
                     .font(.subheadline)
                 Text(sample.sourceLabel).font(.caption).foregroundStyle(.secondary)
             }
-            Spacer()
+            if !stacked { Spacer() }
             Text([parts.main, parts.detail].filter { !$0.isEmpty }.joined(separator: " "))
                 .font(.subheadline.weight(.semibold))
-                .multilineTextAlignment(.trailing)
+                .multilineTextAlignment(stacked ? .leading : .trailing)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .monospacedDigit()
         .accessibilityElement(children: .combine)

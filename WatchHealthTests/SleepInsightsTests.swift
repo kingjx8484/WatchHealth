@@ -33,6 +33,146 @@ final class SleepInsightsTests: XCTestCase {
         }
     }
 
+    func testDatePickerRequiresVerifiedHistoryAndCommitsOnlyConfirmedDay() {
+        let now = date(900)
+        var selection = SleepSelection(firstSleepStart: date(-60 * 1440 + 1080))
+        XCTAssertNil(selection.pickerRange(historyReady: false, at: now, calendar: calendar))
+        XCTAssertNil(SleepSelection().pickerRange(historyReady: true, at: now, calendar: calendar))
+        let range = selection.pickerRange(historyReady: true, at: now, calendar: calendar)
+        XCTAssertEqual(range, date(-59 * 1440)...midnight)
+        selection.select(date(-90 * 1440), at: now, calendar: calendar)
+        XCTAssertEqual(selection.day(at: now, calendar: calendar), range?.lowerBound)
+        let confirmed = selection
+        selection.select(nil, at: now, calendar: calendar)
+        selection.select(Date(timeIntervalSinceReferenceDate: .nan), at: now, calendar: calendar)
+        XCTAssertEqual(selection, confirmed)
+        selection.select(date(-1440 + 800), at: now, calendar: calendar)
+        XCTAssertEqual(selection.day(at: now, calendar: calendar), date(-1440))
+        selection.select(date(1440), at: now, calendar: calendar)
+        XCTAssertEqual(selection.day(at: date(1500), calendar: calendar), date(1440))
+    }
+
+    func testPickerRevalidatesPinnedDayAtEveningCutoffAndAfterHistoryDisappears() throws {
+        let now = date(900)
+        let evening = date(-3 * 1440 + 1080)
+        var selection = SleepSelection(firstSleepStart: evening.addingTimeInterval(-1))
+        let range = try XCTUnwrap(selection.pickerRange(historyReady: true, at: now, calendar: calendar))
+        XCTAssertEqual(range.lowerBound, date(-3 * 1440))
+        selection.select(range.lowerBound, at: now, calendar: calendar)
+        selection.updateHistory(firstSleepStart: evening, at: now, calendar: calendar)
+        XCTAssertEqual(selection.day(at: now, calendar: calendar), date(-2 * 1440))
+        XCTAssertFalse(selection.canMove(.previous, at: now, calendar: calendar))
+        selection.updateHistory(firstSleepStart: nil, at: now, calendar: calendar)
+        XCTAssertNil(selection.pickerRange(historyReady: true, at: now, calendar: calendar))
+        XCTAssertEqual(selection.day(at: now, calendar: calendar), midnight)
+        selection.updateHistory(firstSleepStart: evening, at: date(1500), calendar: calendar)
+        XCTAssertEqual(selection.day(at: date(1500), calendar: calendar), date(1440))
+    }
+
+    func testDirectSelectionPreservesLeapDayAcrossTimeZonesThenClampsToNewHistory() throws {
+        var local = calendar
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let oldest = try XCTUnwrap(calendar.date(from: DateComponents(year: 2023, month: 12, day: 31, hour: 17, minute: 59)))
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2024, month: 3, day: 11, hour: 15)))
+        var selection = SleepSelection(firstSleepStart: oldest)
+        let leap = DateComponents(year: 2024, month: 2, day: 29)
+        selection.select(try XCTUnwrap(calendar.date(from: leap)), at: now, calendar: calendar)
+        XCTAssertEqual(selection.day(at: now, calendar: local), local.date(from: leap))
+        let spring = try XCTUnwrap(local.date(from: DateComponents(year: 2024, month: 3, day: 10)))
+        selection.updateHistory(firstSleepStart: spring, at: now, calendar: local)
+        XCTAssertEqual(selection.day(at: now, calendar: local), spring)
+        XCTAssertEqual(local.startOfDay(for: now).timeIntervalSince(spring), 23 * 3600)
+        selection.select(now, at: now, calendar: local)
+        XCTAssertEqual(selection.day(at: now, calendar: local), local.startOfDay(for: now))
+    }
+
+    func testSleepRequestRejectsLateResponsesOnDateModeVersionOrAccessChanges() throws {
+        let day = DashboardDay(at: midnight, calendar: calendar)
+        let report = try XCTUnwrap(ReportRequest(at: midnight, calendar: calendar, loadedDay: day,
+                                                 access: .requested, active: true, revision: 1))
+        let refreshed = ReportRequest(at: midnight, calendar: calendar, loadedDay: day,
+                                      access: .requested, active: true, revision: 2)
+        let request = SleepRequest(report: report, day: midnight, mode: .night)
+        XCTAssertTrue(request.accepts(current: request, cancelled: false))
+        XCTAssertFalse(request.accepts(current: request, cancelled: true))
+        for current in [SleepRequest(report: report, day: date(-1440), mode: .night),
+                        SleepRequest(report: report, day: midnight, mode: .nap),
+                        SleepRequest(report: refreshed, day: midnight, mode: .night),
+                        SleepRequest(report: nil, day: midnight, mode: .night)] {
+            XCTAssertFalse(request.accepts(current: current, cancelled: false))
+        }
+    }
+
+    func testNapNotStartedIncludesNoonButNotHistoryOrOneMinuteLater() {
+        for minute in [719, 720, 721] {
+            let status = SleepEmptyState(result: .empty, mode: .nap, day: midnight, at: date(minute), calendar: calendar)
+            XCTAssertEqual(status, minute <= 720 ? .beforeNap : .noRecords)
+            XCTAssertEqual(status.suggestsAccessCheck, minute > 720)
+            XCTAssertEqual(SleepEmptyState(result: .empty, mode: .nap, day: date(-1440), at: date(minute), calendar: calendar), .noRecords)
+        }
+    }
+
+    func testNapAtNoonPreservesReadStatusUntilFirstQueryableSecond() throws {
+        let noon = date(720)
+        let after = noon.addingTimeInterval(1)
+        func state(_ result: QueryResult<SleepData>?, at cutoff: Date) -> SleepEmptyState {
+            SleepEmptyState(result: result, mode: .nap, day: midnight, at: cutoff, calendar: calendar)
+        }
+        XCTAssertTrue(SleepMode.nap.windows(for: midnight, at: noon, calendar: calendar).isEmpty)
+        XCTAssertEqual(state(nil, at: noon), .loading)
+        XCTAssertEqual(state(.failed, at: noon), .failed)
+        XCTAssertEqual(state(.empty, at: noon), .beforeNap)
+        let window = try XCTUnwrap(SleepMode.nap.windows(for: midnight, at: after, calendar: calendar).first)
+        XCTAssertEqual(window.start, noon)
+        XCTAssertEqual(window.duration, 1)
+        let empty = SleepData(summaries: [SleepSummary(segments: [], within: window, forNap: true)], mode: .nap)
+        XCTAssertEqual(state(.value(empty), at: after), .noRecords)
+        XCTAssertTrue(state(.value(empty), at: after).suggestsAccessCheck)
+        XCTAssertFalse(state(.failed, at: after).suggestsAccessCheck)
+    }
+
+    func testSleepEmptyReasonsDoNotTreatAwakeUnstagedOrFailureAsEmptyRead() {
+        func reason(_ result: QueryResult<SleepData>?) -> SleepEmptyState {
+            SleepEmptyState(result: result, mode: .night, day: midnight, at: date(800), calendar: calendar)
+        }
+        let awake = SleepData(summaries: [night([segment(.awake, 0, 30)])])
+        let unstaged = SleepData(summaries: [night([segment(.asleepUnspecified, 0, 30)])])
+        XCTAssertEqual(reason(nil), .loading)
+        XCTAssertEqual(reason(.failed), .failed)
+        XCTAssertEqual(reason(.value(awake)), .awakeOnly)
+        XCTAssertEqual(reason(.value(unstaged)), .unstaged)
+        XCTAssertEqual(reason(.value(SleepData(summaries: [night([])]))), .noRecords)
+        XCTAssertFalse(reason(.value(awake)).suggestsAccessCheck)
+        XCTAssertNil(awake.stages)
+        XCTAssertNil(awake.score(goal: SleepGoal(), calendar: calendar))
+    }
+
+    func testAwakeOnlyNapKeepsItsReasonWithoutCountingIsolatedAwakeTime() {
+        let window = DateInterval(start: date(720), end: date(840))
+        let awake = segment(.awake, 730, 745)
+        func nap(_ segments: [SleepSummary.Segment]) -> SleepData {
+            let summary = SleepSummary(segments: segments, within: window, forNap: true, asOf: window.end)
+            return SleepData(summaries: [summary], mode: .nap)
+        }
+        func state(_ data: SleepData) -> SleepEmptyState {
+            SleepEmptyState(result: .value(data), mode: .nap, day: midnight, at: window.end, calendar: calendar)
+        }
+        let data = nap([awake])
+        XCTAssertNil(data.stages)
+        XCTAssertTrue(data.awakeOnly)
+        XCTAssertEqual(state(data), .awakeOnly)
+        XCTAssertTrue(state(data).message(mode: .nap).contains("小憩时段仅有清醒分期"))
+        XCTAssertFalse(state(data).suggestsAccessCheck)
+        XCTAssertEqual(state(nap([segment(.awake, 710, 720)])), .noRecords)
+        let unstaged = nap([awake, segment(.asleepUnspecified, 750, 760)])
+        XCTAssertFalse(unstaged.awakeOnly)
+        XCTAssertEqual(state(unstaged), .unstaged)
+        let mixed = nap([awake, segment(.asleepCore, 750, 760)])
+        XCTAssertFalse(mixed.awakeOnly)
+        XCTAssertEqual(mixed.stages?.summary.totalDuration, 600)
+        XCTAssertEqual(mixed.stages?.summary.duration(for: .awake), 0)
+    }
+
     func testEmptyWindowCopyMatchesNoonAndEveningCutoffs() {
         func message(_ mode: SleepMode, hour: Int, day: Date) -> String {
             mode.windowDescription(for: day, at: date(hour * 60), calendar: calendar)

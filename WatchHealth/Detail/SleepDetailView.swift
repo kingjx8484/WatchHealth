@@ -88,11 +88,13 @@ private struct SleepSummaryRow: View {
                 }
             } else {
                 LabeledContent("实际睡着", value: "—")
-                if summary.segments.isEmpty {
+                if summary.segments.isEmpty || summary.hasUnstagedSleep {
                     Text(SleepMode.night.emptyMessage(hasUnstagedSleep: summary.hasUnstagedSleep))
                         .font(.subheadline).foregroundStyle(.secondary)
-                } else {
-                    LabeledContent("仅有清醒分期", value: MetricFormatter.duration(summary.duration(for: .awake)))
+                }
+                if !summary.segments.isEmpty {
+                    LabeledContent(summary.hasUnstagedSleep ? "清醒分期" : "仅有清醒分期",
+                                   value: MetricFormatter.duration(summary.duration(for: .awake)))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }

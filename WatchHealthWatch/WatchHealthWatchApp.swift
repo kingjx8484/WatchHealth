@@ -1,3 +1,4 @@
+#if os(watchOS)
 import Foundation
 import SwiftUI
 
@@ -12,24 +13,28 @@ struct WatchHealthWatchApp: App {
             TimelineView(.everyMinute) { context in
                 let snapshot = receiver.snapshot
                 let display = WatchSnapshotDisplay(date: context.date, snapshot: snapshot)
-                VStack(spacing: 6) {
-                    if receiver.activationFailed {
-                        Button("同步失败，点此重试") { receiver.activate() }
-                            .font(.footnote)
-                    }
-                    if let notice = display.notice, !receiver.activationFailed {
-                        ScrollView {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        if receiver.activationFailed {
+                            Text("同步失败").font(.footnote)
+                            Button("重试同步") { receiver.activate() }.font(.footnote)
+                        }
+                        if let notice = display.notice {
                             VStack(spacing: 8) {
                                 Image(systemName: "iphone").font(.title).foregroundStyle(.mint)
-                                Text(notice.rawValue).font(.headline)
+                                    .accessibilityHidden(true)
+                                Text(notice.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
                                 Text(notice.hint).font(.footnote).foregroundStyle(.secondary)
                             }
-                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        } else if let snapshot {
+                            WatchStatusView(snapshot: snapshot, scoreText: display.scoreText)
+                                .privacySensitive()
                         }
-                    } else if display.notice == nil, let snapshot {
-                        WatchStatusView(snapshot: snapshot)
-                            .privacySensitive()
                     }
+                    .frame(maxWidth: .infinity)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 4)
                 }
             }
             .environment(\.locale, Locale(identifier: "zh_CN"))
@@ -42,3 +47,4 @@ struct WatchHealthWatchApp: App {
         }
     }
 }
+#endif

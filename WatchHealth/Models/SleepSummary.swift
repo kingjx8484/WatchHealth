@@ -19,6 +19,55 @@ struct SleepSummary: Identifiable, Sendable {
 
     static let stages: [HKCategoryValueSleepAnalysis] = [.awake, .asleepREM, .asleepCore, .asleepDeep]
 
+    struct TimelineRow: Identifiable {
+        let start: Date
+        let end: Date
+        let stage: HKCategoryValueSleepAnalysis?
+        fileprivate let calendar: Calendar
+        fileprivate let firstStart: Date
+        fileprivate let showZone: Bool
+        var id: Date { start }
+        var title: String { stage.map { MetricFormatter.sleepStage($0) } ?? "无记录间隔" }
+        var timeLabel: String {
+            let seconds = end.timeIntervalSince(start) < 60 || calendar.component(.second, from: start) != 0
+                || calendar.component(.second, from: end) != 0
+            return clock(start, seconds: seconds) + " 至 " + clock(end, seconds: seconds)
+        }
+
+        private func clock(_ date: Date, seconds: Bool) -> String {
+            let prefix = calendar.isDate(firstStart, inSameDayAs: date) ? "" : "次日 "
+            let time = prefix + MetricFormatter.clock(date, calendar: calendar, includingSeconds: seconds)
+            guard showZone else { return time }
+            let offset = calendar.timeZone.secondsFromGMT(for: date) / 60
+            let amount = String(format: "%02ld:%02ld", abs(offset) / 60, abs(offset) % 60)
+            return time + "（UTC\(offset < 0 ? "-" : "+")\(amount)）"
+        }
+
+        var durationLabel: String {
+            let seconds = end.timeIntervalSince(start)
+            guard seconds >= 1 else { return "不足 1 秒" }
+            let remainder = Int(seconds.truncatingRemainder(dividingBy: 60))
+            if seconds < 60 { return "\(remainder) 秒" }
+            return MetricFormatter.duration(seconds) + (remainder == 0 ? "" : " \(remainder) 秒")
+        }
+    }
+
+    func timelineRows(calendar: Calendar) -> [TimelineRow] {
+        guard let first = segments.first, let last = segments.last else { return [] }
+        let zone = calendar.timeZone
+        let showZone = zone.secondsFromGMT(for: first.start) != zone.secondsFromGMT(for: last.end)
+        func row(_ start: Date, _ end: Date, _ stage: HKCategoryValueSleepAnalysis?) -> TimelineRow {
+            TimelineRow(start: start, end: end, stage: stage, calendar: calendar, firstStart: first.start, showZone: showZone)
+        }
+        var rows: [TimelineRow] = []
+        rows.reserveCapacity(segments.count)
+        for segment in segments {
+            if let end = rows.last?.end, end < segment.start { rows.append(row(end, segment.start, nil)) }
+            rows.append(row(segment.start, segment.end, segment.stage))
+        }
+        return rows
+    }
+
     static func windows(at now: Date, count: Int, calendar: Calendar) -> [DateInterval] {
         guard now.timeIntervalSinceReferenceDate.isFinite, count > 0 else { return [] }
         var wakeDay = calendar.startOfDay(for: now)
@@ -37,7 +86,9 @@ struct SleepSummary: Identifiable, Sendable {
 
     let endDate: Date
     let segments: [Segment]
+    private let stageDurations: [HKCategoryValueSleepAnalysis: TimeInterval]
     let hasUnstagedSleep: Bool
+    let hasAwakeStage: Bool
     private(set) var clippedStart = false
     private(set) var clippedEnd = false
     private(set) var isOngoing = false
@@ -55,10 +106,15 @@ struct SleepSummary: Identifiable, Sendable {
     var recordedSleepDuration: TimeInterval? { DashboardMath.positive(asleepDuration) }
     var totalDuration: TimeInterval { asleepDuration + duration(for: .awake) }
 
+    var timelineDescription: String {
+        if hasUnstagedSleep && recordedSleepDuration == nil { return SleepMode.night.emptyMessage(hasUnstagedSleep: true) }
+        guard !segments.isEmpty else { return "暂无可读的睡眠分期" }
+        guard let duration = recordedSleepDuration else { return "仅有清醒分期，无法计算实际睡眠时长" }
+        return "共 \(segments.count) 段，实际睡眠 \(MetricFormatter.duration(duration))"
+    }
+
     func duration(for stage: HKCategoryValueSleepAnalysis) -> TimeInterval {
-        segments.reduce(0) { total, segment in
-            total + (segment.stage == stage ? segment.duration : 0)
-        }
+        stageDurations[stage] ?? 0
     }
 
     init(samples: [HKSample], within interval: DateInterval) {
@@ -84,7 +140,9 @@ struct SleepSummary: Identifiable, Sendable {
         guard interval.duration.isFinite, interval.duration > 0,
               interval.start.timeIntervalSinceReferenceDate.isFinite, interval.end.timeIntervalSinceReferenceDate.isFinite else {
             hasUnstagedSleep = false
+            hasAwakeStage = false
             self.segments = []
+            stageDurations = [:]
             return
         }
         let overlapping = segments.filter { segment in
@@ -92,6 +150,7 @@ struct SleepSummary: Identifiable, Sendable {
         }
         hasUnstagedSleep = overlapping.contains { $0.stage == .asleepUnspecified }
         let merged = Self.mergeOverlaps(overlapping.filter { Self.stages.contains($0.stage) }, within: interval)
+        hasAwakeStage = merged.contains { $0.stage == .awake }
         if forNap {
             self.segments = merged.indices.compactMap { index in
                 let segment = merged[index]
@@ -103,13 +162,18 @@ struct SleepSummary: Identifiable, Sendable {
         } else {
             self.segments = merged
         }
+        var totals: [HKCategoryValueSleepAnalysis: TimeInterval] = [:]
+        for segment in self.segments { totals[segment.stage, default: 0] += segment.duration }
+        stageDurations = totals
         if let first = self.segments.first, first.isStagedSleep, first.start == interval.start {
             clippedStart = overlapping.contains { $0.isStagedSleep && $0.start < interval.start }
         }
         if let last = self.segments.last, last.isStagedSleep, last.end == interval.end {
             clippedEnd = overlapping.contains { $0.isStagedSleep && $0.end > interval.end }
-            if let now, clippedEnd {
-                isOngoing = overlapping.contains { $0.isStagedSleep && $0.end > now }
+        }
+        if let now, let lastSleep = self.segments.last(where: { $0.isStagedSleep }) {
+            isOngoing = overlapping.contains {
+                $0.isStagedSleep && $0.start < lastSleep.end && $0.end > max(now, interval.end)
             }
         }
     }

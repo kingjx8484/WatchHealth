@@ -1,7 +1,7 @@
 import Foundation
 
-struct ECGWaveform: Sendable {
-    struct Point: Identifiable, Sendable {
+struct ECGWaveform: Equatable, Sendable {
+    struct Point: Identifiable, Equatable, Sendable {
         let seconds: TimeInterval
         let millivolts: Double
 

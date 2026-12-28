@@ -4,6 +4,21 @@ import XCTest
 @testable import WatchHealth
 
 final class DetailStateTests: XCTestCase {
+    func testOnlyTwoSuccessfulEmptyQueriesSuggestCheckingAccess() {
+        XCTAssertTrue(MetricSnapshot(latest: .empty, today: .empty).isEmpty)
+        XCTAssertFalse(MetricSnapshot(latest: .failed, today: .empty).isEmpty)
+        XCTAssertFalse(MetricSnapshot(latest: .empty, today: .failed).isEmpty)
+        XCTAssertFalse(MetricSnapshot(latest: .failed, today: .failed).isEmpty)
+    }
+
+    func testPartialReadAndRecordedZeroAreNotEmpty() {
+        let sample = MetricSample(id: UUID(), value: .quantity(0, .steps), endDate: Date(timeIntervalSince1970: 0),
+                                  sourceName: "测试设备")
+        XCTAssertFalse(MetricSnapshot(latest: .value(sample), today: .failed).isEmpty)
+        XCTAssertFalse(MetricSnapshot(latest: .empty, today: .value(.quantity(0, .steps))).isEmpty)
+        XCTAssertFalse(MetricSnapshot(latest: .failed, today: .value(.recordingCount(0))).isEmpty)
+    }
+
     func testPendingDetailRoutesBlockOnlyTheirOwnMetric() {
         let exercise = HKQuantityTypeIdentifier.appleExerciseTime.rawValue
         let waiting: Set<String> = [exercise, HealthMetric.sleep.id, HealthMetric.ecg.id]

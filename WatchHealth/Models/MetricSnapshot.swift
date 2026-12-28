@@ -50,6 +50,11 @@ struct MetricSnapshot: Sendable {
 
     var hasReadableData: Bool { latest.hasValue || today.hasValue }
 
+    var isEmpty: Bool {
+        guard case .empty = latest, case .empty = today else { return false }
+        return true
+    }
+
     func lostReadings(since previous: MetricSnapshot) -> Bool {
         (previous.latest.hasValue && !latest.hasValue) || (previous.today.hasValue && !today.hasValue)
     }

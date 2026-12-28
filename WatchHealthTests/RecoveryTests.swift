@@ -6,6 +6,38 @@ import XCTest
 final class RecoveryTests: XCTestCase {
     private let origin = Date(timeIntervalSince1970: 0)
 
+    func testMergedStageTotalsFeedTheSameFourRecoveryComponents() throws {
+        func at(_ minutes: Int) -> Date { origin.addingTimeInterval(Double(minutes) * 60) }
+        let previous = SleepSummary(segments: [.init(stage: .asleepCore, start: at(-1440), end: at(-1080))],
+                                    within: DateInterval(start: at(-1800), end: at(-720)))
+        let current = SleepSummary(segments: [
+            .init(stage: .asleepCore, start: at(0), end: at(240)),
+            .init(stage: .awake, start: at(60), end: at(120)),
+            .init(stage: .asleepDeep, start: at(240), end: at(300)),
+            .init(stage: .asleepREM, start: at(360), end: at(390)),
+            .init(stage: .asleepCore, start: at(390), end: at(480))
+        ], within: DateInterval(start: at(-360), end: at(720)))
+        let variability: [TimedReading] = [
+            .init(date: at(-1440), value: 50), .init(date: at(0), value: 50), .init(date: at(60), value: 900),
+            .init(date: at(120), value: 60), .init(date: at(300), value: 900), .init(date: at(360), value: 55),
+            .init(date: at(480), value: 900)
+        ]
+        let pulse: [TimedReading] = [.init(date: at(-1440), value: 60), .init(date: at(240), value: 57)]
+        let (report, failures) = Dashboard.aggregateRecovery(sleep: .value([previous, current]),
+                                                            hrv: .value(variability), heartRate: .value(pulse))
+        XCTAssertTrue(failures.isEmpty)
+        XCTAssertEqual(current.totalDuration, 7 * 3600)
+        XCTAssertEqual(current.duration(for: .awake), 3600)
+        XCTAssertEqual(report.night.seconds, 21600.0)
+        XCTAssertEqual(report.night.restorativeShare, 0.25)
+        XCTAssertEqual(report.night.hrv, 55)
+        XCTAssertEqual(report.hrvChange, 10)
+        XCTAssertEqual(report.pulseDifference, -3)
+        XCTAssertEqual(report.score, 79)
+        XCTAssertEqual(report.level, .good)
+        XCTAssertEqual(try XCTUnwrap(report.recentSleep.first).endDate, current.endDate)
+    }
+
     func testMedianDoesNotOverflowOrTurnTinyPositiveBaselineIntoZero() {
         let tiny = Double.leastNonzeroMagnitude
         let huge = Double.greatestFiniteMagnitude

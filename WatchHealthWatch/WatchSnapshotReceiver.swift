@@ -1,3 +1,4 @@
+#if os(watchOS)
 import Combine
 import Foundation
 import WatchConnectivity
@@ -27,14 +28,23 @@ final class WatchSnapshotReceiver: NSObject, ObservableObject, WCSessionDelegate
     }
 
     func receiveBackgroundUpdate() async {
-        guard WCSession.isSupported() else { return }
+        guard !Task.isCancelled, WCSession.isSupported() else { return }
+        let clock = ContinuousClock()
+        let start = clock.now
         activate()
         let session = WCSession.default
-        while activating || (session.activationState == .activated && session.hasContentPending) {
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
-        }
-        if session.activationState == .activated {
-            receive(session.receivedApplicationContext[WatchSnapshot.key] as? Data)
+        while true {
+            let active = session.activationState == .activated
+            let step = WatchReceiveWait(elapsed: start.duration(to: clock.now), activating: activating,
+                                        pending: active && session.hasContentPending, cancelled: Task.isCancelled)
+            switch step {
+            case .cancelled: return
+            case .finished, .timedOut:
+                if active { receive(session.receivedApplicationContext[WatchSnapshot.key] as? Data) }
+                return
+            case .wait(let delay):
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
         }
     }
 
@@ -61,3 +71,4 @@ final class WatchSnapshotReceiver: NSObject, ObservableObject, WCSessionDelegate
         WidgetCenter.shared.reloadTimelines(ofKind: WatchSnapshotStore.widgetKind)
     }
 }
+#endif

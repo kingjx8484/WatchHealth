@@ -112,6 +112,38 @@ struct AnalysisCompleteness {
     }
 }
 
+struct AnalysisGridReading {
+    let value: String
+    let unit: String
+    var accessibilityValue: String { unit.isEmpty ? value : "本期中位数 \(value) \(unit)" }
+
+    init(metric: AnalysisMetric, period: TrendPeriod, history: AnalysisHistory?, access: HealthAccess) {
+        switch access {
+        case .checking: value = "读取中"
+        case .unavailable: value = "设备不支持"
+        case .needsRequest: value = "待授权"
+        case .failed: value = "权限检查失败"
+        case .requested:
+            if let history {
+                if history.pending.contains(metric) {
+                    value = "待授权"
+                } else if history.failed.contains(metric) {
+                    value = "读取失败"
+                } else if let median = history.series(metric, in: period).median {
+                    value = MetricFormatter.trendNumber(median)
+                    unit = metric.unit
+                    return
+                } else {
+                    value = metric == .stress ? "记录不足" : "无记录"
+                }
+            } else {
+                value = "读取中"
+            }
+        }
+        unit = ""
+    }
+}
+
 struct AnalysisTrend {
     let metric: AnalysisMetric
     let visibleHistory: AnalysisHistory?
@@ -119,8 +151,11 @@ struct AnalysisTrend {
     let series: AnalysisSeries
     let completeness: AnalysisCompleteness?
     let notice: AnalysisComparison?
+    let noticeRule: String
+    let noticeReason: String?
     let rangeLabel: String?
     let message: String?
+    let isLoading: Bool
     let showsAccessGuide: Bool
     let showsEmptyExerciseList: Bool
 
@@ -128,7 +163,9 @@ struct AnalysisTrend {
 
     func readings(goals: DailyGoals) -> TrendReadings {
         TrendReadings(days: days, points: series.points, unit: metric.unit,
-                      exerciseGoal: metric == .exercise ? goals[.exercise] : nil)
+                      exerciseGoal: metric == .exercise ? goals[.exercise] : nil,
+                      provisionalDays: metric == .sleep ? (visibleHistory?.ongoingSleepDays ?? []) : [],
+                      seriesMedian: series.median)
     }
 
     init(selection: AnalysisSelection, history: AnalysisHistory?, access: HealthAccess, needsAccessGuide: Bool,
@@ -143,25 +180,26 @@ struct AnalysisTrend {
         let selected = visible.map { selection.series(in: $0) } ?? AnalysisSeries(metric: metric, days: window, values: [:])
         series = selected
         completeness = visible.map { AnalysisCompleteness(metric: metric, series: selected, history: $0) }
-        if let comparison = AnalysisComparison(metric: metric, series: selected), comparison.day == window.last,
-           comparison.day != selection.dismissedNoticeDay, comparison.meetsThreshold,
-           !(metric == .sleep && visible?.sleepOngoing == true) {
-            notice = comparison
-        } else {
-            notice = nil
-        }
+        let assessment = AnalysisComparison.todayNotice(metric: metric, series: selected, today: window.last,
+                                                        sleepOngoing: visible?.sleepOngoing == true,
+                                                        dismissedDay: selection.dismissedNoticeDay)
+        notice = assessment.notice
+        noticeReason = assessment.reason
+        noticeRule = AnalysisComparison.noticeRule(for: metric, period: period)
         let pending = visible?.pending.contains(metric) == true
-        showsAccessGuide = needsAccessGuide || pending || visible?.hasRecords(in: period) == false
+        let failed = visible?.failed.contains(metric) == true
+        showsAccessGuide = needsAccessGuide || pending || (!failed && visible?.hasRecords(in: period) == false)
         showsEmptyExerciseList = metric == .exercise && !pending && visible?.failed.contains(metric) == false
             && !window.isEmpty && selected.points.isEmpty
         rangeLabel = series.range.map { range in
             "本期范围 \(MetricFormatter.trendNumber(range.lowerBound)) – \(MetricFormatter.trendNumber(range.upperBound)) \(metric.unit)"
         }
-        if access == .checking || (access == .requested && visible == nil) {
+        isLoading = access == .checking || (access == .requested && visible == nil)
+        if isLoading {
             message = "正在读取近期记录…"
         } else if access == .failed {
             message = "权限检查失败，请解锁设备后下拉重试。"
-        } else if visible?.failed.contains(metric) == true {
+        } else if failed {
             message = "读取失败，请解锁设备后下拉重试。"
         } else if access == .unavailable {
             message = "此设备不支持读取健康数据，无法显示趋势。"
@@ -224,13 +262,19 @@ struct AnalysisSeries: Sendable {
 }
 
 struct AnalysisHistory: Sendable {
+    let readAt: Date
     private let days: [Date]
     private let timeZone: TimeZone
     private let values: [AnalysisMetric: [Date: Double]]
     let failed: Set<AnalysisMetric>
     let pending: Set<AnalysisMetric>
-    let sleepOngoing: Bool
+    let ongoingSleepDays: Set<Date>
     private let debtDurations: [TimeInterval?]
+
+    var sleepOngoing: Bool {
+        guard let today = days.last else { return false }
+        return ongoingSleepDays.contains(today)
+    }
 
     func isCurrent(at now: Date, calendar: Calendar) -> Bool {
         now.timeIntervalSinceReferenceDate.isFinite && timeZone == calendar.timeZone
@@ -249,6 +293,7 @@ struct AnalysisHistory: Sendable {
 
     init(at now: Date, calendar: Calendar, daily: [AnalysisMetric: [MetricTrend.Point]] = [:],
          nights: [SleepSummary] = [], failed: Set<AnalysisMetric> = [], pending: Set<AnalysisMetric> = []) {
+        readAt = now
         let dates = TrendPeriod.month.dates(endingAt: now, calendar: calendar, precedingDays: RecoveryReport.historyDays)
         timeZone = calendar.timeZone
         days = Array(dates.suffix(TrendPeriod.month.rawValue))
@@ -257,7 +302,7 @@ struct AnalysisHistory: Sendable {
         self.failed = (failed.contains(.variability) ? failed.union([.stress]) : failed).subtracting(waiting)
         guard !dates.isEmpty else {
             values = [:]
-            sleepOngoing = false
+            ongoingSleepDays = []
             debtDurations = []
             return
         }
@@ -271,19 +316,19 @@ struct AnalysisHistory: Sendable {
             }
         }
         var durations: [Date: TimeInterval] = [:]
-        var ongoing = false
+        var ongoing: Set<Date> = []
         for night in nights where !excluded.contains(.sleep) {
             guard night.endDate.timeIntervalSinceReferenceDate.isFinite, night.endDate <= now else { continue }
             guard let seconds = night.recordedSleepDuration else { continue }
             let wakeDay = calendar.startOfDay(for: night.endDate)
             readings[.sleep, default: [:]][wakeDay] = seconds / 3600
             if night.isOngoing {
-                if wakeDay == dates.last { ongoing = true }
+                ongoing.insert(wakeDay)
             } else {
                 durations[wakeDay] = seconds
             }
         }
-        sleepOngoing = ongoing
+        ongoingSleepDays = ongoing
         debtDurations = dates.suffix(SleepDebt.windowNights).reversed().map { durations[$0] }
         var history: [Double?] = []
         for date in dates where !excluded.contains(.stress) {

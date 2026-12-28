@@ -1,6 +1,16 @@
 import Foundation
 import HealthKit
 
+struct SleepRequest: Equatable {
+    let report: ReportRequest?
+    let day: Date
+    let mode: SleepMode
+
+    func accepts(current: SleepRequest, cancelled: Bool) -> Bool {
+        !cancelled && report != nil && self == current
+    }
+}
+
 struct SleepSelection: Equatable, Sendable {
     enum Direction: Equatable { case previous, next }
     private var firstSleepStart: Date?
@@ -34,6 +44,19 @@ struct SleepSelection: Equatable, Sendable {
         }
     }
 
+    func pickerRange(historyReady: Bool, at now: Date, calendar: Calendar) -> ClosedRange<Date>? {
+        guard historyReady else { return nil }
+        let earliest = earliestDay(at: now, calendar: calendar)
+        let today = calendar.startOfDay(for: now)
+        return earliest < today ? earliest...today : nil
+    }
+
+    mutating func select(_ date: Date?, at now: Date, calendar: Calendar) {
+        guard let date, date.timeIntervalSinceReferenceDate.isFinite else { return }
+        let selected = max(earliestDay(at: now, calendar: calendar), calendar.startOfDay(for: date))
+        pin(min(selected, calendar.startOfDay(for: now)), at: now, calendar: calendar)
+    }
+
     mutating func updateHistory(firstSleepStart: Date?, at now: Date, calendar: Calendar) {
         self.firstSleepStart = firstSleepStart
         pin(day(at: now, calendar: calendar), at: now, calendar: calendar)
@@ -53,7 +76,7 @@ struct SleepSelection: Equatable, Sendable {
             guard let end = calendar.dateInterval(of: .day, for: current)?.end else { return }
             next = end
         }
-        pin(next, at: now, calendar: calendar)
+        select(next, at: now, calendar: calendar)
     }
 
     private mutating func pin(_ date: Date, at now: Date, calendar: Calendar) {
@@ -73,12 +96,44 @@ enum SleepAccess {
     }
 }
 
+enum SleepEmptyState: Equatable {
+    case loading, failed, beforeNap, awakeOnly, unstaged, noRecords
+
+    init(result: QueryResult<SleepData>?, mode: SleepMode, day: Date, at now: Date, calendar: Calendar) {
+        guard let result else { self = .loading; return }
+        if result.didFail { self = .failed; return }
+        if mode == .nap, calendar.isDate(day, inSameDayAs: now),
+           let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: day), now <= noon {
+            self = .beforeNap
+        } else if result.payload?.hasUnstagedSleep == true {
+            self = .unstaged
+        } else if result.payload?.awakeOnly == true {
+            self = .awakeOnly
+        } else {
+            self = .noRecords
+        }
+    }
+
+    var suggestsAccessCheck: Bool { self == .noRecords }
+
+    func message(mode: SleepMode) -> String {
+        switch self {
+        case .loading: return "正在读取睡眠记录…"
+        case .failed: return "睡眠记录读取失败，请解锁设备后下拉重试。"
+        case .beforeNap: return "本次读取时尚未进入小憩统计时段（12:00 至 18:00），请在 12:00 后下拉刷新。"
+        case .awakeOnly:
+            return mode == .nap ? "小憩时段仅有清醒分期，不计入小憩时长。" : "这一晚仅有清醒分期，无法计算实际睡眠和参考分。"
+        case .unstaged, .noRecords: return mode.emptyMessage(hasUnstagedSleep: self == .unstaged)
+        }
+    }
+}
+
 enum SleepMode: String, CaseIterable, Sendable {
     case night = "夜间睡眠"
     case nap = "日间小憩"
 
     func emptyMessage(hasUnstagedSleep: Bool) -> String {
-        if hasUnstagedSleep { return "这段时间有睡眠记录，但没有分期，暂时无法计算实际睡眠。" }
+        if hasUnstagedSleep { return "这段时间有睡眠记录，但睡着的时段没有分期，暂时无法计算实际睡眠。" }
         return self == .night ? "这一晚暂无可读的睡眠分期。" : "这一天暂无可读的小憩记录。"
     }
 
@@ -186,7 +241,10 @@ struct SleepStages: Sendable {
     let interruptedSeconds: TimeInterval
 
     var startLabel: String { summary.clippedStart ? "统计起点" : "入睡" }
-    var endLabel: String { summary.clippedEnd ? "截至" : "醒来" }
+    var endLabel: String { summary.clippedEnd || summary.isOngoing ? "截至" : "醒来" }
+    var clippedBedtimeNote: String? {
+        summary.clippedStart ? "就寝时间按统计起点代算，截点不代表实际入睡时间。" : nil
+    }
 
     func tickOffset(_ index: Int, width: CGFloat) -> CGFloat? {
         guard ticks.indices.contains(index), ticks.count > 1, width.isFinite, width > 0 else { return nil }
@@ -330,6 +388,7 @@ struct SleepDebtSummary {
 struct SleepScore: Sendable {
     let duration: Int
     let bedtime: Int
+    let bedtimeBasis: String
     let interruptions: Int
     var total: Int { duration + bedtime + interruptions }
 
@@ -342,6 +401,7 @@ struct SleepScore: Sendable {
     }
 
     init(stages: SleepStages, goal: SleepGoal, calendar: Calendar) {
+        bedtimeBasis = stages.clippedBedtimeNote ?? "就寝时间按首次入睡的本地时间计算。"
         let credited = min(stages.summary.asleepDuration, goal.seconds)
         duration = Int((50 * credited / goal.seconds).rounded())
         let parts = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: stages.span.start)

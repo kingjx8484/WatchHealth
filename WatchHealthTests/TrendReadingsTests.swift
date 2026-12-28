@@ -128,6 +128,58 @@ final class TrendReadingsTests: XCTestCase {
         XCTAssertNil(readings(input, metric: .daylight).exerciseSummary)
     }
 
+    func testExerciseFiltersKeepTrueZeroAndRoundingBoundarySeparateFromGaps() {
+        let input = [point(day(-3), 0), point(day(-2), 29.999), point(day(-1), 30), point(day(0), 45)]
+        let weekly = readings(input)
+        XCTAssertEqual(weekly.rows(matching: .all).count, 7)
+        XCTAssertEqual(weekly.rows(matching: .achieved).map(\.day), [day(-1), day(0)])
+        XCTAssertEqual(weekly.rows(matching: .belowGoal).map(\.day), [day(-3), day(-2)])
+        XCTAssertEqual(weekly.rows(matching: .missing).map(\.day), [day(-6), day(-5), day(-4)])
+        XCTAssertEqual(weekly.selection(day(-1))?.value, 30)
+        XCTAssertEqual(weekly.recorded, 4)
+        XCTAssertEqual(weekly.median, (29.999 + 30) / 2)
+        XCTAssertTrue(weekly.exerciseSummary?.contains("2 天达成") == true)
+    }
+
+    func testExerciseFiltersPartitionInvalidDaysAndAdjacentFloatingPointGoalValues() {
+        let goal = 30.0
+        let weekly = readings([point(day(-6), .nan), point(day(-5), .infinity), point(day(-4), -1),
+                               point(day(-3), 0), point(day(-2), goal.nextDown), point(day(-1), goal),
+                               point(day(0), goal.nextUp)])
+        let missing = weekly.rows(matching: .missing)
+        let below = weekly.rows(matching: .belowGoal)
+        let achieved = weekly.rows(matching: .achieved)
+        XCTAssertEqual(missing.map(\.day), [day(-6), day(-5), day(-4)])
+        XCTAssertTrue(missing.allSatisfy { $0.achieved == nil && $0.difference == nil })
+        XCTAssertEqual(below.compactMap(\.value), [0, goal.nextDown])
+        XCTAssertEqual(achieved.compactMap(\.value), [goal, goal.nextUp])
+        XCTAssertEqual(below.last?.valueLabel, "不足 30 分钟 · 未达成")
+        XCTAssertEqual(weekly.recorded, 4)
+        XCTAssertEqual(weekly.selection(day(-2))?.value, goal.nextDown)
+        XCTAssertEqual((missing + below + achieved).map(\.day), weekly.rows(matching: .all).map(\.day))
+    }
+
+    func testExerciseFilterReevaluatesCurrentGoalWithoutChangingPeriodOrValues() {
+        let input = [point(day(-29), 30), point(day(0), 45)]
+        let original = readings(input, period: .month)
+        let revised = readings(input, period: .month, goal: 45)
+        XCTAssertEqual(original.rows(matching: .achieved).count, 2)
+        XCTAssertEqual(revised.rows(matching: .achieved).map(\.day), [day(0)])
+        XCTAssertEqual(revised.rows(matching: .belowGoal).map(\.day), [day(-29)])
+        XCTAssertEqual(revised.rows(matching: .missing).count, 28)
+        XCTAssertEqual(revised.rows.map(\.value), original.rows.map(\.value))
+        XCTAssertEqual(revised.median, original.median)
+    }
+
+    func testExerciseFiltersHandleAllMissingAndNeverFilterNonExerciseRows() {
+        let empty = readings([])
+        XCTAssertTrue(empty.rows(matching: .belowGoal).isEmpty)
+        XCTAssertTrue(empty.rows(matching: .achieved).isEmpty)
+        XCTAssertEqual(empty.rows(matching: .missing).count, 7)
+        let daylight = readings([point(day(0), 40)], metric: .daylight)
+        XCTAssertEqual(daylight.rows(matching: .achieved).count, 7)
+    }
+
     func testMonthIncludesSingleOlderDayAndRespectsMidnightAndWeekCutoff() {
         let input = [point(day(-30), 60), point(day(-6).addingTimeInterval(-1), 12)]
         XCTAssertEqual(readings(input).recorded, 0)

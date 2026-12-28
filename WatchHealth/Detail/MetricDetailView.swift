@@ -64,7 +64,8 @@ struct MetricTrendPanel: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: request) {
+        .task(id: request) { @MainActor in
+            guard !Task.isCancelled else { return }
             trend = nil
             let response = await manager.trend(for: metric, period: period, at: Date())
             guard !Task.isCancelled else { return }

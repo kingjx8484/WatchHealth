@@ -61,6 +61,6 @@ struct MetricGroupView: View {
         }
         .background(HealthStyle.canvas)
         .navigationTitle(group.rawValue)
-        .refreshable { await model.refresh() }
+        .refreshable { [model] in await model.refresh() }
     }
 }

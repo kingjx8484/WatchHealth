@@ -55,7 +55,8 @@ struct DetailList<Content: View>: View {
         }
         .navigationTitle(metric.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: request) {
+        .task(id: request) { @MainActor in
+            guard !Task.isCancelled else { return }
             records = nil
             let response = await manager.rawSamples(for: metric)
             guard !Task.isCancelled else { return }

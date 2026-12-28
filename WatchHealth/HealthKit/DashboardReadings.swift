@@ -109,29 +109,32 @@ extension HealthKitManager {
     private func activityReadings(at now: Date) async -> ActivityReadings {
         guard !Task.isCancelled else { return ActivityReadings() }
         let calendar = Calendar.current
-        var components = calendar.dateComponents([.era, .year, .month, .day], from: now)
-        components.calendar = calendar
-        let predicate = HKQuery.predicateForActivitySummary(with: components)
-        let query = HKActivitySummaryQueryDescriptor(predicate: predicate)
-        let summary: QueryResult<HKActivitySummary> = await result {
+        let summary: QueryResult<ActivityReadings> = await result {
             guard canQuery(HKObjectType.activitySummaryType()) else { return nil }
+            var components = calendar.dateComponents([.era, .year, .month, .day], from: now)
+            components.calendar = calendar
+            let predicate = HKQuery.predicateForActivitySummary(with: components)
+            let query = HKActivitySummaryQueryDescriptor(predicate: predicate)
             let summaries = try await run(query)
-            return summaries.first
+            return summaries.first.map { ActivityReadings(summary: $0) }
         }
-        var readings = summary.payload.map { ActivityReadings(summary: $0) } ?? ActivityReadings()
+        var readings = summary.payload ?? ActivityReadings()
         readings.summaryFailed = summary.didFail
         if readings.hours == nil, !Task.isCancelled {
-            let today = HKQuery.predicateForSamples(withStart: calendar.startOfDay(for: now), end: now, options: .strictStartDate)
-            let results: QueryResult<[HKSample]> = await result {
-                try await samples(of: HKCategoryType(.appleStandHour), matching: today)
+            let standHours: QueryResult<Double> = await result {
+                let today = HKQuery.predicateForSamples(
+                    withStart: calendar.startOfDay(for: now), end: now, options: .strictStartDate
+                )
+                let records = try await samples(of: HKCategoryType(.appleStandHour), matching: today)
+                let hours = records.compactMap { sample -> (date: Date, stood: Bool)? in
+                    guard let sample = sample as? HKCategorySample,
+                          let category = HKCategoryValueAppleStandHour(rawValue: sample.value) else { return nil }
+                    return (sample.startDate, category == .stood)
+                }
+                return ActivityReadings.stoodHours(hours, calendar: calendar)
             }
-            readings.standFailed = results.didFail
-            let hours = (results.payload ?? []).compactMap { sample -> (date: Date, stood: Bool)? in
-                guard let sample = sample as? HKCategorySample,
-                      let category = HKCategoryValueAppleStandHour(rawValue: sample.value) else { return nil }
-                return (sample.startDate, category == .stood)
-            }
-            readings.hours = ActivityReadings.stoodHours(hours, calendar: calendar)
+            readings.standFailed = standHours.didFail
+            readings.hours = standHours.payload
             readings.standFromSamples = readings.hours != nil
         }
         return readings

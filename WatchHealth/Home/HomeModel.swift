@@ -24,7 +24,7 @@ final class RefreshCoordinator {
     var isRunning: Bool { worker != nil }
     var hasPending: Bool { queue.pending != nil }
 
-    func submit(requestAccess: Bool, refresh: @escaping @MainActor (Bool) async -> Void) async {
+    func submit(requestAccess: Bool, refresh: @escaping @MainActor @Sendable (Bool) async -> Void) async {
         queue.enqueue(requestAccess: requestAccess)
         if let worker {
             await worker.value

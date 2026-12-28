@@ -44,12 +44,7 @@ struct ECGDetailView: View {
                     LabeledContent("来源", value: recording.sourceRevision.source.name)
                 }
                 Section("心电图波形 · 类似 I 导联") {
-                    switch waveform?.visible(for: request) {
-                    case .none: ProgressView("正在读取电压…")
-                    case .some(.empty): Text("这条记录没有可读的电压数据").foregroundStyle(.secondary)
-                    case .some(.failed): Button("波形读取失败，点击重试") { attempt += 1 }
-                    case .some(.value(let data)): waveformChart(data)
-                    }
+                    waveformContent(for: request)
                 }
             }
         }
@@ -58,7 +53,18 @@ struct ECGDetailView: View {
         .task(id: request) { await loadWaveform(for: request) }
     }
 
+    @ViewBuilder
+    private func waveformContent(for request: String) -> some View {
+        switch waveform?.visible(for: request) {
+        case .none: ProgressView("正在读取电压…")
+        case .some(.empty): Text("这条记录没有可读的电压数据").foregroundStyle(.secondary)
+        case .some(.failed): Button("波形读取失败，点击重试") { attempt += 1 }
+        case .some(.value(let data)): waveformChart(data)
+        }
+    }
+
     private func loadWaveform(for request: String) async {
+        guard !Task.isCancelled else { return }
         record = nil
         waveform = nil
         let current = await manager.recording(with: identifier)

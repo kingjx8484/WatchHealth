@@ -21,7 +21,7 @@ struct SleepTimeline: View {
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: 5)) { _ in
                     AxisGridLine()
-                    AxisValueLabel(format: .dateTime.hour().minute())
+                    AxisValueLabel(format: Date.FormatStyle().hour().minute())
                 }
             }
             .frame(height: 170)

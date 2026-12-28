@@ -29,7 +29,7 @@ struct MetricTrendChart: View {
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: 5)) { _ in
                     AxisGridLine()
-                    AxisValueLabel(format: .dateTime.month(.defaultDigits).day())
+                    AxisValueLabel(format: Date.FormatStyle().month(.defaultDigits).day())
                 }
             }
             .frame(height: 210)

@@ -13,11 +13,6 @@ targets:
     dependencies:
       - sdk: HealthKit.framework
       - sdk: Charts.framework
-    entitlements:
-      path: Config/WatchHealth.entitlements
-      properties:
-        com.apple.developer.healthkit: true
-        com.apple.developer.healthkit.background-delivery: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.watchhealth

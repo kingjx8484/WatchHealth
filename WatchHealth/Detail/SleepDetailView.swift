@@ -46,7 +46,8 @@ struct SleepDetailView: View {
                 }
             }
         }
-        .task(id: request) {
+        .task(id: request) { @MainActor in
+            guard !Task.isCancelled else { return }
             nights = nil
             let response = await manager.sleepNights(at: Date())
             guard !Task.isCancelled else { return }

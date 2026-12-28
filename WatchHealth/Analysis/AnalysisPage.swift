@@ -64,29 +64,36 @@ struct AnalysisPage: View {
             if home.needsAccessGuide || history?.hasRecords == false { HealthAccessPanel() }
             metricGrid(history)
             AnalysisTrendCard(metric: metric, series: series, days: days, message: emptyMessage(history))
-            if home.access == .requested, home.manager != nil {
-                Text("更多分析").font(.title2.bold()).padding(.top, 4).accessibilityAddTraits(.isHeader)
-                PageLinkCard(route: DashboardRoute(metric: .ecg), title: "心电图", symbol: HealthMetric.ecg.symbol,
-                             color: HealthStyle.rose, detail: "查看记录、分类与波形")
-                ForEach(MetricGroup.allCases, id: \.self) { group in
-                    PageLinkCard(route: .group(group), title: group.rawValue, symbol: group.symbol,
-                                 color: HealthStyle.blue, detail: "查看最新采样和近 30 天趋势")
-                }
-            }
+            moreAnalysis
         }
         .foregroundStyle(HealthStyle.ink)
-        .refreshable { await home.refresh() }
-        .task { await home.refreshIfDayChanged() }
-        .task(id: request) { @MainActor in
-            guard !Task.isCancelled else { return }
-            guard let request, let manager = home.manager else {
-                loaded = nil
-                return
+        .refreshable { [home] in await home.refresh() }
+        .task { [home] in await home.refreshIfDayChanged() }
+        .task(id: request) { await loadHistory(for: request) }
+    }
+
+    @ViewBuilder
+    private var moreAnalysis: some View {
+        if home.access == .requested, home.manager != nil {
+            Text("更多分析").font(.title2.bold()).padding(.top, 4).accessibilityAddTraits(.isHeader)
+            PageLinkCard(route: DashboardRoute(metric: .ecg), title: "心电图", symbol: HealthMetric.ecg.symbol,
+                         color: HealthStyle.rose, detail: "查看记录、分类与波形")
+            ForEach(MetricGroup.allCases, id: \.self) { group in
+                PageLinkCard(route: .group(group), title: group.rawValue, symbol: group.symbol,
+                             color: HealthStyle.blue, detail: "查看最新采样和近 30 天趋势")
             }
-            let result = await manager.analysisHistory(at: Date(), calendar: request.calendar)
-            guard !Task.isCancelled, request == home.reportRequest(active: scenePhase == .active, scope: .analysis) else { return }
-            loaded = (request, result)
         }
+    }
+
+    private func loadHistory(for request: ReportRequest?) async {
+        guard !Task.isCancelled else { return }
+        guard let request, let manager = home.manager else {
+            loaded = nil
+            return
+        }
+        let result = await manager.analysisHistory(at: Date(), calendar: request.calendar)
+        guard !Task.isCancelled, request == home.reportRequest(active: scenePhase == .active, scope: .analysis) else { return }
+        loaded = (request, result)
     }
 
     private func emptyMessage(_ history: AnalysisHistory?) -> String {
@@ -244,7 +251,7 @@ private struct AnalysisTrendCard: View {
         .chartYScale(domain: series.verticalDomain, range: .plotDimension(startPadding: 5, endPadding: 5))
         .chartXAxis {
             AxisMarks(values: series.axisDays) { _ in
-                AxisValueLabel(format: .dateTime.month(.defaultDigits).day())
+                AxisValueLabel(format: Date.FormatStyle().month(.defaultDigits).day())
             }
         }
         .chartYAxis {
@@ -261,6 +268,7 @@ private struct AnalysisTrendCard: View {
         let day = PlottableValue<Date>.value("日期", point.day)
         let reading = PlottableValue<Double>.value(metric.rawValue, point.value)
         let segment = PlottableValue<Int>.value("连续记录", point.series)
+        let symbolArea: CGFloat = days.count == 7 ? 45 : 24
         AreaMark(x: day, yStart: .value("下界", series.verticalDomain.lowerBound), yEnd: reading, series: segment)
             .foregroundStyle(LinearGradient(colors: [metric.color.opacity(0.3), metric.color.opacity(0.015)],
                                             startPoint: .top, endPoint: .bottom))
@@ -268,6 +276,6 @@ private struct AnalysisTrendCard: View {
             .lineStyle(StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
             .foregroundStyle(metric.color)
         PointMark(x: day, y: reading)
-            .symbolSize(days.count == 7 ? 45 : 24).foregroundStyle(metric.color)
+            .symbolSize(symbolArea).foregroundStyle(metric.color)
     }
 }

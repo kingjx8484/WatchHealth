@@ -216,20 +216,22 @@ struct SleepStages: Sendable {
 }
 
 struct SleepDebt: Sendable {
+    static let windowNights = 7
     static let ceiling = 540
     let recordedNights: Int
     let missingMinutes: Int
     let suggestedMinutes: Int
     let completion: Double
     let capped: Bool
-    let hasDeficit: Bool
+    let deficitSeconds: TimeInterval
+    var hasDeficit: Bool { deficitSeconds > 0 }
 
     init?(newestFirst seconds: [TimeInterval?], goal: SleepGoal) {
-        let recorded = seconds.prefix(7).compactMap { DashboardMath.positive($0) }
+        let recorded = seconds.prefix(Self.windowNights).compactMap { DashboardMath.positive($0) }
         guard !recorded.isEmpty else { return nil }
         recordedNights = recorded.count
         let deficit = recorded.reduce(0.0) { $0 + max(0, goal.seconds - $1) }
-        hasDeficit = deficit > 0
+        deficitSeconds = deficit
         missingMinutes = Int((deficit / 60).rounded())
         let suggestion = goal.minutes + missingMinutes
         suggestedMinutes = min(Self.ceiling, suggestion)
@@ -239,11 +241,59 @@ struct SleepDebt: Sendable {
     }
 }
 
+struct SleepDebtSummary {
+    let coverage: String
+    let missing: String
+    let excluded: String?
+    let estimateTitle: String
+    let estimate: String?
+    let completion: Double?
+    let message: String
+
+    init(debt: SleepDebt?, through day: Date, today: Date, calendar: Calendar) {
+        let year = calendar.component(.year, from: day)
+        let prefix = year == calendar.component(.year, from: today) ? "" : "\(year)年"
+        let date = "\(prefix)\(calendar.component(.month, from: day))月\(calendar.component(.day, from: day))日"
+        coverage = "截至\(date) · 近 \(SleepDebt.windowNights) 晚有 \(debt?.recordedNights ?? 0) 晚记录"
+        estimateTitle = calendar.isDate(day, inSameDayAs: today) ? "今晚建议" : "按当前目标回算"
+        completion = debt?.completion
+        guard let debt else {
+            missing = "—"
+            excluded = nil
+            estimate = nil
+            message = "有夜间睡眠分期后才能估算"
+            return
+        }
+        let unrecorded = SleepDebt.windowNights - debt.recordedNights
+        excluded = unrecorded > 0 ? "其余 \(unrecorded) 晚未计入" : nil
+        let underMinute = debt.hasDeficit && debt.deficitSeconds < 60
+        missing = underMinute ? "不足 1 分钟" : "\(debt.missingMinutes) 分钟"
+        estimate = MetricFormatter.duration(Double(debt.suggestedMinutes) * 60)
+        if !debt.hasDeficit {
+            message = "有记录的夜晚均达到目标。"
+        } else if underMinute {
+            message = "待补时长不足 1 分钟，估算时按整分钟取整。"
+        } else if debt.capped {
+            message = "估算时长最多为 9 小时，不必一晚补足。"
+        } else {
+            message = "在每晚目标上加上待补时长，只累计未达标的部分。"
+        }
+    }
+}
+
 struct SleepScore: Sendable {
     let duration: Int
     let bedtime: Int
     let interruptions: Int
     var total: Int { duration + bedtime + interruptions }
+
+    static func caption(for result: QueryResult<SleepData>?, mode: SleepMode) -> String? {
+        guard mode == .night, let result else { return nil }
+        if result.didFail { return "睡眠记录读取失败" }
+        guard let stages = result.payload?.stages else { return "暂无可评分的睡眠分期" }
+        if stages.summary.isOngoing { return "睡眠仍在记录，结束后再评分" }
+        return "依据：时长、就寝时间与中断"
+    }
 
     init(stages: SleepStages, goal: SleepGoal, calendar: Calendar) {
         let credited = min(stages.summary.asleepDuration, goal.seconds)

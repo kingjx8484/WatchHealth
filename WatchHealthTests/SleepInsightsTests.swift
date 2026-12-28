@@ -110,6 +110,73 @@ final class SleepInsightsTests: XCTestCase {
         XCTAssertEqual(SleepScore(stages: half, goal: SleepGoal(minutes: 450), calendar: calendar).duration, 25)
     }
 
+    func testDebtSummaryShowsSelectedCutoffAndOnlyTwoRecordedNights() {
+        let debt = SleepDebt(newestFirst: [nil, 21_600, nil, nil, 25_200, nil, nil, 3_600], goal: SleepGoal())
+        let summary = SleepDebtSummary(debt: debt, through: midnight, today: date(600), calendar: calendar)
+        XCTAssertEqual(summary.coverage, "截至1月1日 · 近 7 晚有 2 晚记录")
+        XCTAssertEqual(summary.missing, "60 分钟")
+        XCTAssertEqual(summary.excluded, "其余 5 晚未计入")
+        XCTAssertEqual(summary.estimateTitle, "今晚建议")
+        XCTAssertEqual(summary.estimate, "8 小时")
+        XCTAssertEqual(summary.completion, debt?.completion)
+    }
+
+    func testFullWeekHasNoExcludedNoticeAndHistoricalDayUsesCurrentGoal() {
+        let durations = Array<TimeInterval?>(repeating: 25_200, count: 7)
+        let debt = SleepDebt(newestFirst: durations, goal: SleepGoal(minutes: 450))
+        let summary = SleepDebtSummary(debt: debt, through: date(-1440), today: midnight, calendar: calendar)
+        XCTAssertEqual(summary.coverage, "截至1969年12月31日 · 近 7 晚有 7 晚记录")
+        XCTAssertEqual(summary.missing, "210 分钟")
+        XCTAssertNil(summary.excluded)
+        XCTAssertEqual(summary.estimateTitle, "按当前目标回算")
+        XCTAssertEqual(summary.estimate, "9 小时")
+        XCTAssertFalse(summary.message.contains("缺失"))
+    }
+
+    func testDebtWithoutStagedNightsHasNoEstimateOrProgress() {
+        let data = SleepData(summaries: [night([]), night([segment(.asleepUnspecified, 0, 60)]),
+                                         night([segment(.awake, 30, 40)])])
+        let summary = SleepDebtSummary(debt: data.debt(goal: SleepGoal()), through: midnight,
+                                       today: midnight, calendar: calendar)
+        XCTAssertEqual(summary.coverage, "截至1月1日 · 近 7 晚有 0 晚记录")
+        XCTAssertEqual(summary.missing, "—")
+        XCTAssertNil(summary.excluded)
+        XCTAssertNil(summary.estimate)
+        XCTAssertNil(summary.completion)
+        XCTAssertEqual(summary.message, "有夜间睡眠分期后才能估算")
+    }
+
+    func testDebtDistinguishesExactZeroFromAnyPositiveSubminuteShortfall() {
+        let goal = SleepGoal()
+        for (seconds, expected) in [(0, "0 分钟"), (1, "不足 1 分钟"), (30, "不足 1 分钟"),
+                                    (59, "不足 1 分钟"), (60, "1 分钟")] {
+            let debt = SleepDebt(newestFirst: [goal.seconds - Double(seconds)], goal: goal)
+            let summary = SleepDebtSummary(debt: debt, through: midnight, today: midnight, calendar: calendar)
+            XCTAssertEqual(summary.missing, expected)
+            XCTAssertEqual(summary.completion == 1, seconds == 0)
+        }
+    }
+
+    func testSleepReferenceCaptionExplainsScoredNightButNotNapsOrMissingStages() {
+        let data = SleepData(summaries: [night([segment(.asleepCore, -60, 360)])])
+        XCTAssertNotNil(data.score(goal: SleepGoal(), calendar: calendar))
+        XCTAssertEqual(SleepScore.caption(for: .value(data), mode: .night), "依据：时长、就寝时间与中断")
+        XCTAssertNil(SleepScore.caption(for: .value(data), mode: .nap))
+        XCTAssertNil(SleepScore.caption(for: nil, mode: .night))
+        XCTAssertEqual(SleepScore.caption(for: .failed, mode: .night), "睡眠记录读取失败")
+        let unstaged = SleepData(summaries: [night([segment(.asleepUnspecified, 0, 60)])])
+        XCTAssertEqual(SleepScore.caption(for: .value(unstaged), mode: .night), "暂无可评分的睡眠分期")
+        XCTAssertEqual(SleepScore.caption(for: .empty, mode: .night), "暂无可评分的睡眠分期")
+    }
+
+    func testOngoingNightShowsRecordingStatusInsteadOfScoreBasis() {
+        let window = DateInterval(start: date(-360), end: date(60))
+        let summary = SleepSummary(segments: [segment(.asleepCore, 0, 120)], within: window, asOf: date(60))
+        let data = SleepData(summaries: [summary])
+        XCTAssertNil(data.score(goal: SleepGoal(), calendar: calendar))
+        XCTAssertEqual(SleepScore.caption(for: .value(data), mode: .night), "睡眠仍在记录，结束后再评分")
+    }
+
     func testDebtOnlyCountsShortfallsInSevenCalendarSlotsAndCapsSuggestion() throws {
         let goal = SleepGoal()
         XCTAssertEqual(goal.minutes, 420)

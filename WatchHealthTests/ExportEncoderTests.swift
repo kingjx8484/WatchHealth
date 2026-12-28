@@ -4,6 +4,23 @@ import XCTest
 @testable import WatchHealth
 
 final class ExportEncoderTests: XCTestCase {
+    func testExportPagesRemoveAllStagedFiles() throws {
+        let before = Set((try? FileManager.default.contentsOfDirectory(at: ExportFile.directory,
+                                                                        includingPropertiesForKeys: nil)) ?? [])
+        var pages = ExportPages()
+        defer { pages.removeFiles() }
+        let date = Date(timeIntervalSinceReferenceDate: 0)
+        let first = SampleRecord(id: UUID(), startDate: date, endDate: date, value: .quantity(60), deviceName: "测试设备")
+        let second = SampleRecord(id: UUID(), startDate: date, endDate: date.addingTimeInterval(1), value: .quantity(61), deviceName: "测试设备")
+        try pages.append([first], deletions: [])
+        try pages.append([second], deletions: [])
+        let staged = Set((try FileManager.default.contentsOfDirectory(at: ExportFile.directory,
+                                                                       includingPropertiesForKeys: nil))).subtracting(before)
+        XCTAssertFalse(staged.isEmpty)
+        pages.removeFiles()
+        XCTAssertTrue(staged.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+    }
+
     func testAggregateLabelSurvivesPagingWithoutChangingExportFields() throws {
         let date = Date(timeIntervalSinceReferenceDate: 0)
         let metric = try XCTUnwrap(HealthMetric.bodyMetrics.first)

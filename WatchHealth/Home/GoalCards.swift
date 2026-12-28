@@ -93,49 +93,62 @@ struct ActivityCard: View {
 }
 
 @MainActor
-struct WaterCard: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
+struct QuickRecordCard: View {
+    @State private var showsBreathing = false
     let log: DailyLog
     let goals: DailyGoals
 
     var body: some View {
-        let water = log.counts.water(using: goals)
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-        HealthCard {
-            VStack(alignment: .leading, spacing: 15) {
-                layout {
-                    CardHeading(title: "今日喝水", symbol: "drop.fill", color: HealthStyle.blue)
-                    if !typeSize.isAccessibilitySize { Spacer() }
-                    Button {
-                        log.record { $0.undoDrink() }
-                    } label: {
-                        Label("撤销一杯", systemImage: "arrow.uturn.backward")
-                            .font(.caption.weight(.medium)).frame(minHeight: 44)
+        let counts = log.counts
+        let water = counts.waterLabels(using: goals)
+        HealthCard(inset: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                row(counts.waterCaption, detail: water.amount, symbol: "drop.fill") {
+                    HStack(spacing: 8) {
+                        Button { log.record { $0.undoDrink() } } label: {
+                            Text("撤销一杯").font(.caption.bold())
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .disabled(!counts.canUndoDrink)
+                        action(water.add, color: HealthStyle.blue) { log.record { $0.drink() } }
                     }
-                    .tint(HealthStyle.muted)
-                    .disabled(log.counts.cups == 0)
                 }
-                ReadingLine(value: MetricFormatter.number(water.value), unit: "/ \(MetricFormatter.number(water.goal)) 毫升",
-                            font: .system(.largeTitle, design: .rounded, weight: .bold), unitFont: .body)
-                ProgressTrack(fraction: water.fraction, color: HealthStyle.blue)
-                layout {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(log.counts.waterCaption).font(.subheadline)
-                        Text("每杯 \(goals[.cup]) 毫升").font(.caption)
-                    }
-                    .foregroundStyle(HealthStyle.muted)
-                    if !typeSize.isAccessibilitySize { Spacer() }
-                    Button {
-                        log.record { $0.drink() }
-                    } label: {
-                        Label("喝一杯", systemImage: "plus").font(.subheadline.bold())
-                            .padding(.horizontal, 16).frame(minHeight: 44)
-                            .background(HealthStyle.blue.opacity(0.12), in: Capsule())
-                            .foregroundStyle(HealthStyle.blue)
-                    }
-                    .buttonStyle(.plain)
+                Divider()
+                row(counts.breathingCaption, detail: BreathingCycle.instruction, symbol: "wind") {
+                    action(BreathingCycle.startTitle, color: HealthStyle.teal) { showsBreathing = true }
                 }
             }
+            .buttonStyle(.plain)
+        }
+        .fullScreenCover(isPresented: $showsBreathing) { BreathingView(log: log) }
+    }
+
+    private func row<Actions: View>(_ title: String, detail: String, symbol: String,
+                                    @ViewBuilder actions: () -> Actions) -> some View {
+        let summary = VStack(alignment: .leading, spacing: 5) {
+            Label(title, systemImage: symbol).font(.subheadline.bold())
+            Text(detail).font(.caption).foregroundStyle(HealthStyle.muted)
+        }
+        .monospacedDigit().accessibilityElement(children: .combine)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                summary.fixedSize()
+                Spacer(minLength: 0)
+                actions().fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                summary
+                actions()
+            }
+        }
+    }
+
+    private func action(_ title: String, color: Color, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Text(title).font(.subheadline.bold()).padding(.horizontal, 14)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(color, in: Capsule()).foregroundStyle(HealthStyle.surface)
+                .contentShape(Rectangle())
         }
     }
 }

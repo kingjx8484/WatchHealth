@@ -38,6 +38,80 @@ final class TodayCardsTests: XCTestCase {
         return data
     }
 
+    func testQuickRecordsFollowSummaryAndOnlyRetryPrecedesThemOnSyncFailure() {
+        var data = populated()
+        data.dashboard?.recovery = RecoveryReport()
+        let view = cards(data)
+        let normal = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: false, syncMessage: nil)
+        XCTAssertTrue(normal.showsSummary)
+        XCTAssertEqual(normal.sections, [.quickRecords, .state, .baseline, .habits, .activity, .metrics])
+        let failed = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: false, syncMessage: "下拉重试")
+        XCTAssertEqual(failed.sections, [.retry("下拉重试")] + normal.sections)
+        let dismissed = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: true, syncMessage: nil)
+        XCTAssertEqual(dismissed.sections, [.quickRecords, .state, .habits, .activity, .metrics])
+    }
+
+    func testFirstRequestHasOneConnectionCardBeforeLocalActions() {
+        for access in [HealthAccess.needsRequest, .requested] {
+            let view = cards(readings(), access: access, counts: CheckIns(cups: 1, breaths: 2))
+            let layout = TodayLayout(cards: view, hasPendingTypes: access == .requested,
+                                     baselineDismissed: false, syncMessage: "旧同步提示")
+            XCTAssertFalse(layout.showsSummary)
+            XCTAssertEqual(layout.sections, [.connection, .quickRecords])
+        }
+        XCTAssertEqual(TodayLayout.connectionTitle, "连接健康数据")
+        XCTAssertEqual(TodayLayout.connectionMessage, "读取你允许的记录，用于展示恢复和活动。喝水、慢呼吸可直接使用。")
+        XCTAssertEqual(TodayLayout.connectionAction, "选择读取项目")
+    }
+
+    func testCheckingAndWaitingForDashboardHaveOneLoadingPromptAndNoOldSummary() {
+        let checking = TodayLayout(cards: cards(populated(), access: .checking, refreshing: true),
+                                   hasPendingTypes: false, baselineDismissed: false, syncMessage: nil)
+        XCTAssertFalse(checking.showsSummary)
+        XCTAssertEqual(checking.sections, [.loading("正在检查读取权限…"), .quickRecords])
+        for view in [cards(readings(nil)), cards(readings(), refreshing: true)] {
+            let loading = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: false, syncMessage: nil)
+            XCTAssertEqual(loading.sections, [.loading("正在读取健康记录…"), .quickRecords])
+        }
+    }
+
+    func testUnavailableDeviceHasNoRequestAndEmptyReadDoesNotImplyDenial() {
+        for access in [HealthAccess.unavailable, .requested, .failed] {
+            let view = cards(readings(), access: access)
+            let layout = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: false, syncMessage: nil)
+            XCTAssertFalse(layout.showsSummary)
+            XCTAssertEqual(layout.sections, [.accessGuide, .quickRecords])
+            let state = AuthorizationState(access: access, readings: view.readings, isRefreshing: false, hasPendingTypes: false)
+            if access == .unavailable { XCTAssertFalse(state.canRequest) }
+            if access == .requested {
+                XCTAssertTrue(state.message.contains("未读到记录"))
+                XCTAssertFalse(state.message.contains("拒绝"))
+            }
+        }
+    }
+
+    func testPartialAuthorizationKeepsReadableZeroAndPlacesGuideAfterActivity() {
+        var data = readings(nil)
+        data.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = quantity(0, .steps)
+        let view = cards(data, refreshing: true)
+        let layout = TodayLayout(cards: view, hasPendingTypes: true, baselineDismissed: true, syncMessage: nil)
+        XCTAssertTrue(layout.showsSummary)
+        XCTAssertEqual(view.habits.steps.value, 0)
+        XCTAssertEqual(layout.sections, [.quickRecords, .state, .habits, .activity, .accessGuide, .metrics])
+    }
+
+    func testSleepOrActivityReportBeforeSnapshotsDoesNotFallBackToConnectionCard() throws {
+        let dashboard = try XCTUnwrap(populated().dashboard)
+        for report in [Dashboard(recovery: dashboard.recovery), Dashboard(activity: ActivityReadings(hours: 0)),
+                       Dashboard(history: dashboard.history)] {
+            let layout = TodayLayout(cards: cards(readings(report), refreshing: true), hasPendingTypes: true,
+                                     baselineDismissed: false, syncMessage: nil)
+            XCTAssertTrue(layout.showsSummary)
+            XCTAssertEqual(layout.sections.first, .quickRecords)
+            XCTAssertFalse(layout.sections.contains(.connection))
+        }
+    }
+
     func testChangingSleepGoalUpdatesHabitButNotRecoveryScore() {
         let data = populated()
         var goals = DailyGoals()
@@ -186,7 +260,7 @@ final class TodayCardsTests: XCTestCase {
         let blocked = cards(data, access: .needsRequest)
         for metric in HealthMetric.all { XCTAssertEqual(blocked.metricPlaceholder(for: metric), "等待授权") }
         XCTAssertEqual(counts.water().value, 250)
-        XCTAssertEqual(counts.breathingCaption, "今天已完成 1 次")
+        XCTAssertEqual(counts.breathingCaption, "慢呼吸 · 今天 1 次")
     }
 
     func testLoadingIsDifferentFromFinishedWithoutAnyRecords() {

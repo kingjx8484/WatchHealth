@@ -5,20 +5,23 @@ import SwiftUI
 @MainActor
 struct ExportView: View {
     @Environment(HomeModel.self) private var home
-    private struct Options: Equatable {
-        var range: SampleRange = .week
-        var format: ExportFormat = .json
-        var selected: Set<String> = []
-    }
-
+    @Environment(\.scenePhase) private var scenePhase
     let manager: HealthKitManager
-    @State private var options = Options()
-    @State private var file: ExportFile?
+    @Binding var options: ExportOptions
     @State private var job: Task<Void, Never>?
     @State private var message: String?
-    private var available: [HealthMetric] { HealthMetric.all.filter { manager.canQuery($0.sampleType) } }
+    private var availableIDs: Set<String> {
+        Set(HealthMetric.all.filter { manager.canQuery($0.sampleType) }.map(\.id))
+    }
+
+    private var request: ExportRequest? {
+        guard home.reportRequest(active: scenePhase == .active) != nil else { return nil }
+        return ExportRequest(options: options, available: availableIDs, revision: { home.revision(for: $0) })
+    }
 
     var body: some View {
+        let available = availableIDs
+        let selected = options.enabledIDs(among: available)
         Form {
             if home.needsAccessGuide {
                 HealthAccessPanel().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
@@ -40,16 +43,19 @@ struct ExportView: View {
 
             Section {
                 if job != nil {
-                    ProgressView("正在生成文件…")
-                    Button("取消导出", role: .cancel) { job?.cancel() }
+                    ProgressView(home.exports.prepared == nil ? "正在生成文件…" : "正在核对读取权限…")
+                    Button("取消导出", role: .cancel) {
+                        job?.cancel()
+                        clearFile()
+                    }
                 } else {
                     Button("生成 \(options.format.rawValue) 文件", action: generate)
-                        .disabled(options.selected.isEmpty)
-                    if let file {
+                        .disabled(selected.isEmpty || home.exports.sharing != nil)
+                    if let file = home.exports.prepared {
                         if file.aggregateCount > 0 {
                             Text("含 \(file.aggregateCount) 条聚合样本，每条仅导出汇总值，不逐点展开。")
                         }
-                        ShareLink(item: file.url) {
+                        Button { share(file) } label: {
                             Label("分享文件（\(file.count) 条采样）", systemImage: "square.and.arrow.up")
                         }
                     }
@@ -59,14 +65,15 @@ struct ExportView: View {
                 Text("按采样结束时间筛选可读取的记录，含起止时间、指标、值、单位和来源设备。聚合样本按一条记录导出。文件包含个人健康信息，请只分享给信任的接收方。")
             }
 
-            Section("指标 · 已选 \(options.selected.count) 项") {
-                Button(options.selected.count == available.count ? "取消全选" : "全选") {
-                    options.selected = options.selected.count == available.count ? [] : Set(available.map(\.id))
+            Section("指标 · 已选 \(selected.count) 项") {
+                Button(selected == available ? "取消全选" : "全选") {
+                    options.selected = selected == available ? [] : available
                 }
                 .disabled(available.isEmpty)
                 ForEach(HealthMetric.all) { metric in
-                    let permitted = manager.canQuery(metric.sampleType)
-                    Toggle(permitted ? metric.title : "\(metric.title)（待授权）", isOn: selection(for: metric.id))
+                    let permitted = available.contains(metric.id)
+                    let binding = permitted ? selection(for: metric.id) : .constant(false)
+                    Toggle(permitted ? metric.title : "\(metric.title)（待授权）", isOn: binding)
                         .disabled(!permitted)
                 }
             }
@@ -74,7 +81,10 @@ struct ExportView: View {
         }
         .navigationTitle("导出数据")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: options) { clearFile() }
+        .onChange(of: request) {
+            job?.cancel()
+            clearFile()
+        }
         .onDisappear {
             job?.cancel()
             clearFile()
@@ -91,24 +101,38 @@ struct ExportView: View {
     }
 
     private func clearFile() {
-        file?.remove()
-        file = nil
+        home.exports.discardPrepared()
         message = nil
+    }
+
+    private func share(_ file: ExportFile) {
+        guard let request else { return }
+        job = Task { @MainActor in
+            defer { job = nil }
+            let readable = await manager.canShare(file)
+            guard !Task.isCancelled, home.exports.prepared?.id == file.id else { return }
+            guard readable, request == self.request else {
+                clearFile()
+                message = "无法确认文件中的记录仍可读取，请刷新后重新导出。"
+                return
+            }
+            home.exports.beginSharing(id: file.id)
+        }
     }
 
     private func generate() {
         clearFile()
-        let generation = home.generation
-        let metrics = available.filter { options.selected.contains($0.id) }
+        guard let request else { return }
         job = Task { @MainActor in
             defer { job = nil }
             do {
-                let output = try await manager.export(metrics: metrics, range: options.range, format: options.format)
-                guard !Task.isCancelled, generation == home.generation, home.access == .requested else {
+                let output = try await manager.export(metrics: request.metrics, range: request.options.range,
+                                                      format: request.options.format)
+                guard !Task.isCancelled, request == self.request else {
                     output.remove()
                     return
                 }
-                file = output
+                home.exports.prepare(output)
             } catch is CancellationError {
                 return
             } catch ExportError.empty {

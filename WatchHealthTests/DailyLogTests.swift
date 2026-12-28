@@ -5,16 +5,55 @@ import XCTest
 final class DailyLogTests: XCTestCase {
     func testLocalCaptionsAndIndependentCountersFromEmptyThroughUndo() {
         var counts = CheckIns()
-        XCTAssertEqual(counts.waterCaption, "今天还没有喝水记录")
-        XCTAssertEqual(counts.breathingCaption, "今天还未练习")
+        XCTAssertEqual(counts.waterCaption, "今日喝水 · 0 杯")
+        XCTAssertEqual(counts.breathingCaption, "慢呼吸 · 今天 0 次")
         counts.drink()
         counts.finishBreathing()
-        XCTAssertEqual(counts.waterCaption, "今天已记录 1 杯")
-        XCTAssertEqual(counts.breathingCaption, "今天已完成 1 次")
+        XCTAssertEqual(counts.waterCaption, "今日喝水 · 1 杯")
+        XCTAssertEqual(counts.breathingCaption, "慢呼吸 · 今天 1 次")
         counts.undoDrink()
         counts.undoDrink()
         XCTAssertEqual(counts.water().value, 0)
         XCTAssertEqual(counts.breaths, 1)
+    }
+
+    func testQuickWaterAmountTracksCupSizeAndDisablesUndoAtZero() {
+        var goals = DailyGoals()
+        goals[.cup] = 125
+        goals[.water] = 900
+        var counts = CheckIns(breaths: 2)
+        XCTAssertFalse(counts.canUndoDrink)
+        XCTAssertEqual(counts.waterLabels(using: goals).amount, "0 / 900 毫升")
+        XCTAssertEqual(counts.waterLabels(using: goals).add, "+ 125 毫升")
+        counts.drink()
+        counts.drink()
+        XCTAssertTrue(counts.canUndoDrink)
+        XCTAssertEqual(counts.waterCaption, "今日喝水 · 2 杯")
+        XCTAssertEqual(counts.waterLabels(using: goals).amount, "250 / 900 毫升")
+        goals[.cup] = 300
+        XCTAssertEqual(counts.waterLabels(using: goals).amount, "600 / 900 毫升")
+        XCTAssertEqual(counts.waterLabels(using: goals).add, "+ 300 毫升")
+        counts.undoDrink()
+        counts.undoDrink()
+        XCTAssertFalse(counts.canUndoDrink)
+        XCTAssertEqual(counts.breathingCaption, "慢呼吸 · 今天 2 次")
+    }
+
+    func testQuickBreathingCountChangesOnceOnlyAfterFullActiveMinute() {
+        XCTAssertEqual(BreathingCycle.instruction, "练满 1 分钟记 1 次")
+        XCTAssertEqual(BreathingCycle.startTitle, "开始 1 分钟")
+        var counts = CheckIns(cups: 2)
+        var session = BreathingSession()
+        session.setActive(true, at: 0)
+        session.setActive(false, at: 30)
+        session.setActive(true, at: 90)
+        XCTAssertFalse(session.complete(at: 119.9))
+        XCTAssertEqual(counts.breathingCaption, "慢呼吸 · 今天 0 次")
+        for uptime in [120.0, 121.0] {
+            if session.complete(at: uptime) { counts.finishBreathing() }
+        }
+        XCTAssertEqual(counts.breathingCaption, "慢呼吸 · 今天 1 次")
+        XCTAssertEqual(counts.cups, 2)
     }
 
     @MainActor

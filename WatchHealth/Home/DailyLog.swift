@@ -14,11 +14,18 @@ struct CheckIns: Equatable {
         GoalProgress(Double(cups) * Double(goals[.cup]), goal: Double(goals[.water]))
     }
 
-    var waterCaption: String { cups == 0 ? "今天还没有喝水记录" : "今天已记录 \(cups) 杯" }
-    var breathingCaption: String { breaths == 0 ? "今天还未练习" : "今天已完成 \(breaths) 次" }
+    var waterCaption: String { "今日喝水 · \(cups) 杯" }
+    var breathingCaption: String { "慢呼吸 · 今天 \(breaths) 次" }
+    var canUndoDrink: Bool { cups > 0 }
+
+    func waterLabels(using goals: DailyGoals) -> (amount: String, add: String) {
+        let progress = water(using: goals)
+        let amount = "\(MetricFormatter.number(progress.value)) / \(MetricFormatter.number(progress.goal)) 毫升"
+        return (amount, "+ \(goals[.cup]) 毫升")
+    }
 
     mutating func drink() { if cups < Int.max { cups += 1 } }
-    mutating func undoDrink() { if cups > 0 { cups -= 1 } }
+    mutating func undoDrink() { if canUndoDrink { cups -= 1 } }
     mutating func finishBreathing() { if breaths < Int.max { breaths += 1 } }
 
     static func dayKey(at date: Date, timeZone: TimeZone) -> String {
@@ -67,6 +74,8 @@ final class DailyLog {
 
 struct BreathingCycle {
     static let duration: TimeInterval = 60
+    static let instruction = "练满 \(MetricFormatter.duration(duration))记 1 次"
+    static let startTitle = "开始 \(MetricFormatter.duration(duration))"
     let inhaling: Bool
     let expansion: Double
     let remaining: Int

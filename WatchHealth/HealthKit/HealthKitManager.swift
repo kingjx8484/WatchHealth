@@ -67,8 +67,12 @@ struct HealthKitManager: Sendable {
         }
     }
 
+    static func todayInterval(at now: Date, calendar: Calendar = .current) -> DateInterval {
+        DateInterval(start: calendar.startOfDay(for: now), end: now)
+    }
+
     func snapshot(for metric: HealthMetric, at now: Date) async -> MetricSnapshot {
-        let today = DateInterval(start: Calendar.current.startOfDay(for: now), end: now)
+        let today = Self.todayInterval(at: now)
         async let latest: QueryResult<MetricSample> = result {
             let records = try await recentSamples(for: metric, before: now, limit: 1)
             return records.first

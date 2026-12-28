@@ -7,13 +7,20 @@ struct SleepDetailView: View {
     @Environment(HomeModel.self) private var home
     let metric: HealthMetric
     let manager: HealthKitManager
-    @State private var showWeek = false
+    @Binding var showWeek: Bool
     @State private var nights: DetailResponse<[SleepSummary]>?
     @State private var attempt = 0
 
     var body: some View {
         let request = "\(home.revision(for: metric)):\(attempt)"
         DetailList(metric: metric, manager: manager) {
+            if manager.canQuery(metric.sampleType), let snapshot = home.snapshots[metric.id] {
+                Section {
+                    Text(MetricFormatter.summary(snapshot.today, for: metric)).monospacedDigit()
+                } footer: {
+                    Text("从今天零点统计至今，包括小憩和今晚已睡的部分。跨零点的睡眠只计今天的时长。")
+                }
+            }
             Section {
                 Picker("睡眠范围", selection: $showWeek) {
                     Text("昨夜").tag(false)

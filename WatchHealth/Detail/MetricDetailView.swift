@@ -5,13 +5,7 @@ import SwiftUI
 struct MetricDetailView: View {
     let metric: HealthMetric
     let manager: HealthKitManager
-    @State private var period: TrendPeriod
-
-    init(metric: HealthMetric, manager: HealthKitManager, initialPeriod: TrendPeriod = .week) {
-        self.metric = metric
-        self.manager = manager
-        _period = State(initialValue: initialPeriod)
-    }
+    @Binding var period: TrendPeriod
 
     var body: some View {
         DetailList(metric: metric, manager: manager) {

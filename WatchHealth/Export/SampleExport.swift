@@ -1,10 +1,22 @@
 import Foundation
 import HealthKit
 
-struct ExportFile: Sendable {
+struct ExportFile: Identifiable, Sendable {
+    static let directory = FileManager.default.temporaryDirectory.appendingPathComponent("WatchHealth-Exports", isDirectory: true)
     let url: URL
     let count: Int
     let aggregateCount: Int
+    let metricIDs: Set<String>
+    var id: URL { url }
+
+    static func temporaryURL() throws -> URL {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("WatchHealth-\(UUID().uuidString).partial")
+    }
+
+    func permitted(by status: ReadAuthorization) -> Bool {
+        status.access == .requested && metricIDs.isDisjoint(with: status.pending)
+    }
 
     func remove() {
         try? FileManager.default.removeItem(at: url)
@@ -12,7 +24,7 @@ struct ExportFile: Sendable {
 }
 
 enum ExportError: Error {
-    case empty, stalled
+    case empty
 }
 
 struct ExportPages {
@@ -26,10 +38,15 @@ struct ExportPages {
         deleted.formUnion(deletions)
         guard !records.isEmpty else { return }
         if !lastPage.isEmpty {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            let data = try JSONEncoder().encode(lastPage)
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
-            files.append(url)
+            let url = try ExportFile.temporaryURL()
+            do {
+                let data = try JSONEncoder().encode(lastPage)
+                try data.write(to: url, options: [.atomic, .completeFileProtection])
+                files.append(url)
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                throw error
+            }
         }
         for record in records { latestPage[record.id] = files.count }
         lastPage = records
@@ -55,19 +72,32 @@ struct ExportPages {
 }
 
 extension HealthKitManager {
+    func canShare(_ file: ExportFile) async -> Bool {
+        guard file.permitted(by: await accessStatus()) else { return false }
+        for metric in HealthMetric.all where file.metricIDs.contains(metric.id) {
+            guard !Task.isCancelled, canQuery(metric.sampleType),
+                  let samples = try? await recentSamples(for: metric, before: Date(), limit: 1), !samples.isEmpty else {
+                return false
+            }
+        }
+        return true
+    }
+
     func export(metrics: [HealthMetric], range: SampleRange, format: ExportFormat) async throws -> ExportFile {
         let now = Date()
         let start = range.start(at: now)
         let encoder = ExportEncoder(format: format)
-        let name = "WatchHealth-\(UUID().uuidString).\(format.rawValue.lowercased())"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-        try Data().write(to: url, options: [.atomic, .completeFileProtection])
+        let staging = try ExportFile.temporaryURL()
+        let url = staging.deletingPathExtension().appendingPathExtension(format.rawValue.lowercased())
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try Data().write(to: staging, options: [.atomic, .completeFileProtection])
         do {
-            let file = try FileHandle(forWritingTo: url)
+            let file = try FileHandle(forWritingTo: staging)
             defer { try? file.close() }
             try file.write(contentsOf: encoder.header)
             var count = 0
             var aggregateCount = 0
+            var metricIDs: Set<String> = []
             for metric in metrics {
                 var pages = ExportPages()
                 defer { pages.removeFiles() }
@@ -76,13 +106,12 @@ extension HealthKitManager {
                     try Task.checkCancellation()
                     let page: SampleChanges
                     do {
-                        page = try await changes(for: metric, since: start, through: now, anchor: cursor, limit: 2_000)
+                        page = try await changes(for: metric, since: start, through: now, anchor: cursor)
                     } catch let error as HKError where error.code == .errorNoData {
                         break
                     }
                     try Task.checkCancellation()
-                    guard page.received > 0 else { break }
-                    guard page.anchor != cursor else { throw ExportError.stalled }
+                    guard try page.hasNextPage(after: cursor) else { break }
                     cursor = page.anchor
                     let records = SampleProcessing.merge(
                         [], additions: page.additions, deleted: page.deleted, since: start ?? .distantPast, before: now
@@ -94,6 +123,7 @@ extension HealthKitManager {
                     let data = try encoder.encode(rows, afterPrevious: count > 0)
                     try Task.checkCancellation()
                     try file.write(contentsOf: data)
+                    metricIDs.insert(metric.id)
                     count += rows.count
                     aggregateCount += records.lazy.filter { $0.seriesCount != nil }.count
                 }
@@ -102,8 +132,11 @@ extension HealthKitManager {
             guard count > 0 else { throw ExportError.empty }
             try file.write(contentsOf: encoder.footer)
             try file.synchronize()
+            try file.close()
             try Task.checkCancellation()
-            return ExportFile(url: url, count: count, aggregateCount: aggregateCount)
+            try FileManager.default.moveItem(at: staging, to: url)
+            try Task.checkCancellation()
+            return ExportFile(url: url, count: count, aggregateCount: aggregateCount, metricIDs: metricIDs)
         } catch {
             try? FileManager.default.removeItem(at: url)
             throw error

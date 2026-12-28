@@ -1,5 +1,25 @@
 import Foundation
 
+enum SyncPass {
+    case foreground, maintenance, observer
+
+    func readsSnapshot(visible: Bool) -> Bool { visible && self != .maintenance }
+    var waitsForCache: Bool { self != .foreground }
+}
+
+enum CacheAction: Equatable {
+    case discard, synchronize
+
+    init?(permitted: Bool, observed: Bool, snapshot: MetricSnapshot?) {
+        guard permitted, observed || snapshot != nil else { return nil }
+        if let snapshot, case .empty = snapshot.latest {
+            self = .discard
+        } else {
+            self = .synchronize
+        }
+    }
+}
+
 struct CacheUpdate {
     let additions: [Int: [SampleRecord]]
     let expired: Set<Int>

@@ -66,7 +66,7 @@ enum MetricFormatter {
         switch metric.source {
         case .quantity(let type, _):
             label = type.aggregationStyle == .cumulative ? "今日累计" : "今日均值"
-        case .sleep: label = "今日睡眠"
+        case .sleep: label = "零点后睡眠（含小憩）"
         case .electrocardiogram: label = "今日记录"
         }
 
@@ -75,7 +75,9 @@ enum MetricFormatter {
             let parts = value(reading)
             return [label, parts.main, parts.detail].filter { !$0.isEmpty }.joined(separator: " ")
         case .empty: return "\(label) —"
-        case .failed: return "今日汇总失败"
+        case .failed:
+            if case .sleep = metric.source { return "\(label) 汇总失败" }
+            return "今日汇总失败"
         }
     }
 

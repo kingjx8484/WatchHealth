@@ -54,10 +54,15 @@ struct NightReading: Sendable {
     let seconds: TimeInterval?
     let restorativeShare: Double?
     let isOngoing: Bool
+    let hasUnstagedSleep: Bool
+    let hasAwakeStage: Bool
 
     init(hrv: Double? = nil, heartRate: Double? = nil, seconds: TimeInterval? = nil,
-         restorativeShare: Double? = nil, isOngoing: Bool = false) {
+         restorativeShare: Double? = nil, isOngoing: Bool = false,
+         hasUnstagedSleep: Bool = false, hasAwakeStage: Bool = false) {
         self.isOngoing = isOngoing
+        self.hasUnstagedSleep = hasUnstagedSleep
+        self.hasAwakeStage = hasAwakeStage
         self.hrv = DashboardMath.positive(hrv)
         self.heartRate = DashboardMath.positive(heartRate)
         self.seconds = DashboardMath.positive(seconds)
@@ -79,7 +84,8 @@ struct NightReading: Sendable {
             let restorative = night.duration(for: .asleepDeep) + night.duration(for: .asleepREM)
             return NightReading(
                 hrv: medians.0, heartRate: medians.1, seconds: seconds,
-                restorativeShare: seconds.map { restorative / $0 }, isOngoing: night.isOngoing
+                restorativeShare: seconds.map { restorative / $0 }, isOngoing: night.isOngoing,
+                hasUnstagedSleep: night.hasUnstagedSleep, hasAwakeStage: night.segments.contains { $0.stage == .awake }
             )
         }
     }
@@ -109,6 +115,7 @@ struct RecoveryReport: Sendable {
 
     let night: NightReading
     let baselineDays: Int
+    let pulseBaselineDays: Int
     let hrvBaseline: Double?
     let pulseBaseline: Double?
     let sleepBaselineSeconds: TimeInterval?
@@ -127,6 +134,7 @@ struct RecoveryReport: Sendable {
         let variability = history.compactMap(\.hrv)
         let pulses = history.compactMap(\.heartRate)
         baselineDays = variability.count
+        pulseBaselineDays = pulses.count
         hrvBaseline = DashboardMath.median(variability)
         pulseBaseline = DashboardMath.median(pulses)
         sleepBaselineSeconds = DashboardMath.median(history.compactMap(\.seconds))
@@ -165,7 +173,7 @@ struct RecoveryReport: Sendable {
             }
         }
         score = weight > 0 && !current.isOngoing ? Int(exactly: (weighted / weight).rounded()) : nil
-        isBuilding = baselineDays < Self.targetDays || pulses.count < Self.targetDays || weight < 100
+        isBuilding = baselineDays < Self.targetDays || pulseBaselineDays < Self.targetDays || weight < 100
     }
 }
 

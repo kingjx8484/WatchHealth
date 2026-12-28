@@ -1,38 +1,6 @@
 import Foundation
 import SwiftUI
 
-@MainActor
-struct BreathingCard: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var isPresented = false
-    let log: DailyLog
-
-    var body: some View {
-        Button { isPresented = true } label: {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("均衡呼吸", systemImage: "wind").font(.title3.bold())
-                    Text("吸气 5 秒，呼气 5 秒").font(.subheadline)
-                    Text(log.counts.breathingCaption).font(.caption).foregroundStyle(.white.opacity(0.9))
-                    Label("开始 1 分钟", systemImage: "play.fill")
-                        .font(.subheadline.bold()).padding(.horizontal, 16).frame(minHeight: 44)
-                        .background(.white, in: Capsule()).foregroundStyle(Color(red: 0.14, green: 0.34, blue: 0.68))
-                        .padding(.top, 6)
-                }
-                Spacer(minLength: 0)
-                if !typeSize.isAccessibilitySize {
-                    BreathBloom().frame(minWidth: 80, idealWidth: 122, maxWidth: 142)
-                }
-            }
-            .foregroundStyle(.white).padding(22)
-            .background(breathGradient, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .shadow(color: HealthStyle.blue.opacity(0.17), radius: 12, y: 6)
-        }
-        .buttonStyle(.plain)
-        .fullScreenCover(isPresented: $isPresented) { BreathingView(log: log) }
-    }
-}
-
 private var breathGradient: LinearGradient {
     LinearGradient(colors: [Color(red: 0.15, green: 0.32, blue: 0.68), Color(red: 0.18, green: 0.42, blue: 0.74)],
                    startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -60,7 +28,7 @@ private struct BreathBloom: View {
 }
 
 @MainActor
-private struct BreathingView: View {
+struct BreathingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

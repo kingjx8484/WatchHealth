@@ -3,8 +3,7 @@ import SwiftUI
 struct SleepDebtCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var goalMinutes: Int
-    let debt: SleepDebt?
-    let isToday: Bool
+    let summary: SleepDebtSummary
     private var goal: SleepGoal { SleepGoal(minutes: goalMinutes) }
 
     var body: some View {
@@ -31,39 +30,32 @@ struct SleepDebtCard: View {
                     }
                     .accessibilityLabel("调整每晚睡眠目标，当前\(MetricFormatter.duration(goal.seconds))")
                 }
+                Text(summary.coverage).font(.subheadline.weight(.medium)).monospacedDigit()
                 layout {
-                    amount("近 7 晚待补", value: debt.map {
-                        $0.hasDeficit && $0.missingMinutes == 0 ? "不足 1 分钟" : "\($0.missingMinutes) 分钟"
-                    }, color: HealthStyle.ink)
-                    amount(isToday ? "今晚建议" : "当晚建议", value: debt.map { MetricFormatter.duration(Double($0.suggestedMinutes) * 60) },
-                           color: HealthStyle.purple)
-                }
-                ProgressTrack(fraction: debt?.completion, color: HealthStyle.purple)
-                if let debt {
-                    HStack {
-                        Text("有记录的 \(debt.recordedNights) 晚")
-                        Spacer()
-                        Text("目标完成 \(MetricFormatter.progressValue(GoalProgress(debt.completion * 100, goal: 100)))%")
+                    VStack(alignment: .leading, spacing: 5) {
+                        amount("待补时长", value: summary.missing, color: HealthStyle.ink)
+                        if let excluded = summary.excluded {
+                            Text(excluded).font(.caption).foregroundStyle(HealthStyle.muted)
+                        }
                     }
-                    .font(.caption.bold()).foregroundStyle(HealthStyle.muted)
+                    if let estimate = summary.estimate {
+                        amount(summary.estimateTitle, value: estimate, color: HealthStyle.purple)
+                    }
                 }
-                Text(message).font(.subheadline).foregroundStyle(HealthStyle.muted)
+                if let completion = summary.completion {
+                    ProgressTrack(fraction: completion, color: HealthStyle.purple)
+                    Text("目标完成 \(MetricFormatter.progressValue(GoalProgress(completion * 100, goal: 100)))%")
+                        .font(.caption.bold()).foregroundStyle(HealthStyle.muted)
+                }
+                Text(summary.message).font(.subheadline).foregroundStyle(HealthStyle.muted)
             }
         }
     }
 
-    private var message: String {
-        guard let debt else { return "有夜间睡眠分期后才能估算待补时长。没有记录的夜晚不计入睡眠债。" }
-        if !debt.hasDeficit { return "有记录的夜晚均达到目标，按平时的节奏休息就好。" }
-        if debt.missingMinutes == 0 { return "累计不足半分钟，建议时长按整分钟取整。" }
-        if debt.capped { return "建议时长最多为 9 小时，不必一晚补足。只累计未达标的部分，缺失记录不计。" }
-        return "在每晚目标上加上待补时长。只累计未达标的部分，缺失记录不计。"
-    }
-
-    private func amount(_ title: String, value: String?, color: Color) -> some View {
+    private func amount(_ title: String, value: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.subheadline).foregroundStyle(HealthStyle.muted)
-            Text(value ?? "—").font(.system(.title2, design: .rounded, weight: .bold))
+            Text(value).font(.system(.title2, design: .rounded, weight: .bold))
                 .foregroundStyle(color).monospacedDigit().minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)

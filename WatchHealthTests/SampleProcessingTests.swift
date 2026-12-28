@@ -169,14 +169,20 @@ final class SampleProcessingTests: XCTestCase {
         let now = midnight.addingTimeInterval(90_000)
         let initial = [record(65, at: 10), record(75, at: 87_000)]
         _ = try await cache.synchronize(metric, cutoff: midnight, now: now) { _, anchor in
-            XCTAssertNil(anchor)
+            if let anchor {
+                XCTAssertEqual(anchor, HKQueryAnchor(fromValue: 1))
+                return SampleChanges(additions: [], deleted: [], anchor: anchor, received: 0)
+            }
             return SampleChanges(additions: initial, deleted: [], anchor: HKQueryAnchor(fromValue: 1), received: 2)
         }
         let before = try shards()
         XCTAssertEqual(before.count, 2)
         let addition = record(80, at: 89_000)
         _ = try await cache.synchronize(metric, cutoff: midnight, now: now.addingTimeInterval(10)) { _, anchor in
-            XCTAssertNotNil(anchor)
+            if anchor == HKQueryAnchor(fromValue: 2) {
+                return SampleChanges(additions: [], deleted: [], anchor: HKQueryAnchor(fromValue: 2), received: 0)
+            }
+            XCTAssertEqual(anchor, HKQueryAnchor(fromValue: 1))
             return SampleChanges(additions: [addition], deleted: [], anchor: HKQueryAnchor(fromValue: 2), received: 1)
         }
         let after = try shards()

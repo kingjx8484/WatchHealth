@@ -6,6 +6,7 @@ struct RecoveryHeader: View {
     @State private var showsExplanation = false
     let date: Date
     let cards: TodayCards
+    let showsSummary: Bool
     private var report: RecoveryReport { cards.report }
 
     var body: some View {
@@ -17,13 +18,22 @@ struct RecoveryHeader: View {
                     Text("今日").font(.system(.largeTitle, design: .rounded, weight: .bold))
                 }
                 Spacer()
-                Button { showsExplanation = true } label: {
-                    Image(systemName: "info.circle").font(.title3)
-                        .frame(width: 44, height: 44).background(.white.opacity(0.13), in: Circle())
+                if showsSummary {
+                    Button { showsExplanation = true } label: {
+                        Image(systemName: "info.circle").font(.title3)
+                            .frame(width: 44, height: 44).background(.white.opacity(0.13), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("了解恢复分与今日状态")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("了解恢复分与今日状态")
             }
+            if showsSummary { summary }
+        }
+        .sheet(isPresented: $showsExplanation) { ScoreExplanation() }
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 16) {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(spacing: 18))
             layout {
                 if typeSize.isAccessibilitySize {
@@ -39,13 +49,19 @@ struct RecoveryHeader: View {
                             .background(HealthStyle.mint, in: Capsule())
                             .foregroundStyle(AppTab.today.start)
                     }
-                    if cards.dashboardMessage == nil && report.isBuilding {
+                    if cards.showsBuilding {
                         Label("建立中", systemImage: "circle.dotted")
                             .font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 5)
                             .background(.white.opacity(0.16), in: Capsule())
+                        if let reason = cards.buildingReason {
+                            Text(reason).font(.caption).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     Text(cards.recoveryMessage)
                         .font(.subheadline).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                    if let basis = cards.recoveryBasis {
+                        Text(basis).font(.caption).foregroundStyle(HealthStyle.mint)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -58,12 +74,14 @@ struct RecoveryHeader: View {
                 stat("睡眠心率", symbol: "heart.fill", color: Color(red: 1, green: 0.76, blue: 0.78),
                      value: MetricFormatter.number(report.night.heartRate), unit: "次/分",
                      caption: cards.pulseCaption)
-                stat("睡眠质量", symbol: "moon.fill", color: Color(red: 1, green: 0.90, blue: 0.61),
+                stat("实际睡眠", symbol: "moon.fill", color: Color(red: 1, green: 0.90, blue: 0.61),
                      value: report.night.seconds.map { MetricFormatter.duration($0) } ?? "—", unit: "",
                      caption: [cards.sleepComparison, cards.sleepCaption].compactMap { $0 }.joined(separator: "\n"))
             }
+            if let note = cards.comparisonNote {
+                Text(note).font(.caption).foregroundStyle(.white.opacity(0.9))
+            }
         }
-        .sheet(isPresented: $showsExplanation) { ScoreExplanation() }
     }
 
     private var scoreRing: some View {
@@ -81,7 +99,7 @@ struct RecoveryHeader: View {
         .aspectRatio(1, contentMode: .fit)
         .frame(minWidth: 130, idealWidth: 162, maxWidth: 170)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(report.score.map { "恢复分，\($0) 分" } ?? "恢复分，暂无记录")
+        .accessibilityLabel(report.score.map { "恢复分，\($0) 分" } ?? "恢复分，暂未评分")
     }
 
     private func stat(_ title: String, symbol: String, color: Color, value: String, unit: String, caption: String) -> some View {
@@ -114,7 +132,7 @@ private struct ScoreExplanation: View {
                 Section("恢复分") {
                     Text("夜间心率变异性占 40%，睡眠心率占 25%，实际睡眠时长占 20%，深睡和快速眼动睡眠占比占 15%。缺项时仅按可用项目加权，没有数据就不评分。")
                     Text("仅统计前一晚 18 时至当天中午的核心、深度和快速眼动睡眠。每晚先取睡着时的心率与心率变异性中位数，再用此前 28 晚的中位数作为个人基线。")
-                    Text("睡眠质量卡比较当晚实际睡眠与此前 28 晚有效时长的中位数，不把缺失的夜晚当作零。")
+                    Text("实际睡眠显示当晚睡着的时长，与此前 28 晚有效时长的中位数比较，不把缺失的夜晚当作零。")
                     Text("任一夜间基线不足 14 晚，或当晚评分项目不全时，显示“建立中”。进度卡统计有夜间心率变异性的历史晚数。")
                 }
                 Section("今日状态") {

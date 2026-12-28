@@ -25,25 +25,12 @@ private extension AnalysisMetric {
         }
     }
 
-    var explanation: String {
-        switch self {
-        case .stress:
-            return "以此前 28 天心率变异性日均值的中位数为基线，至少需要 3 天记录。与基线相同为 50 分，每低 1% 加 1 分，每高 1% 减 1 分，限于 0 至 100 分。仅供个人趋势参考。"
-        case .variability: return "取每天心率变异性的平均值，单位为毫秒。"
-        case .resting: return "取每天的静息心率平均值。"
-        case .sleep: return "按起床日统计夜间实际睡眠，只计核心睡眠、深睡和快速眼动。"
-        case .exercise: return "按本地自然日累计锻炼时间。"
-        case .daylight: return "按本地自然日累计日光照射时间。"
-        }
-    }
-
-    func number(_ value: Double?) -> String {
-        self == .sleep ? MetricFormatter.sleepHours(value, digits: 2) : MetricFormatter.number(value, digits: 1)
-    }
 }
 
 @MainActor
 struct AnalysisPage: View {
+    private enum Anchor { case trend }
+
     @Environment(HomeModel.self) private var home
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -56,15 +43,22 @@ struct AnalysisPage: View {
         let now = Date()
         let request = home.reportRequest(active: scenePhase == .active, at: now, scope: .analysis)
         let history = loaded?.request == request ? loaded?.history : nil
-        let days = history?.dates(in: period) ?? period.dates(endingAt: now, calendar: .current)
-        let series = history.map { selection.series(in: $0) } ?? AnalysisSeries(metric: metric, days: days, values: [:])
-        DashboardPage(tab: .analysis) {
-            AnalysisHeader(period: $selection.period, metric: metric, series: series, days: days)
-        } content: {
-            if home.needsAccessGuide || history?.hasRecords == false { HealthAccessPanel() }
-            metricGrid(history)
-            AnalysisTrendCard(metric: metric, series: series, days: days, message: emptyMessage(history))
-            moreAnalysis
+        let trend = AnalysisTrend(selection: selection, history: history, access: home.access,
+                                  needsAccessGuide: home.needsAccessGuide, at: now, calendar: .current)
+        ScrollViewReader { proxy in
+            DashboardPage(tab: .analysis) {
+                AnalysisHeader(period: $selection.period, days: trend.days)
+            } content: {
+                if trend.showsAccessGuide { HealthAccessPanel() }
+                AnalysisTrendCard(metric: $selection.metric, trend: trend).id(Anchor.trend)
+                DisclosureGroup(isExpanded: $selection.gridExpanded) {
+                    metricGrid(history, proxy: proxy)
+                } label: {
+                    Text(AnalysisSelection.gridTitle)
+                        .font(.headline).frame(minHeight: 44)
+                }
+                moreAnalysis
+            }
         }
         .foregroundStyle(HealthStyle.ink)
         .refreshable { [home] in await home.refresh() }
@@ -96,35 +90,22 @@ struct AnalysisPage: View {
         loaded = (request, result)
     }
 
-    private func emptyMessage(_ history: AnalysisHistory?) -> String {
-        guard home.access == .requested else { return "获得读取权限后可查看趋势。" }
-        guard let history else { return "正在读取近期记录…" }
-        if history.failed.contains(metric) { return "读取失败，请解锁设备后下拉重试。" }
-        if metric == .stress { return "心率变异性记录不足，暂时无法计算压力分。" }
-        return "近 \(period.rawValue) 天暂无可读记录，请检查同步和读取权限。"
-    }
-
-    private func metricGrid(_ history: AnalysisHistory?) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("选择指标").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text("近 \(period.rawValue) 天中位数").font(.caption).foregroundStyle(HealthStyle.muted)
-            }
-            .padding(.horizontal, 3)
-            let count = typeSize.isAccessibilitySize ? 1 : (typeSize >= .xLarge ? 2 : 3)
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(AnalysisMetric.allCases, id: \.self) { option in
-                    metricButton(option, median: history?.series(option, in: period).median)
-                }
+    private func metricGrid(_ history: AnalysisHistory?, proxy: ScrollViewProxy) -> some View {
+        let count = typeSize.isAccessibilitySize ? 1 : (typeSize >= .xLarge ? 2 : 3)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
+        return LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(AnalysisMetric.allCases, id: \.self) { option in
+                metricButton(option, median: history?.series(option, in: period).median, proxy: proxy)
             }
         }
     }
 
-    private func metricButton(_ option: AnalysisMetric, median: Double?) -> some View {
+    private func metricButton(_ option: AnalysisMetric, median: Double?, proxy: ScrollViewProxy) -> some View {
         let selected = metric == option
-        return Button { selection.metric = option } label: {
+        return Button {
+            selection.selectFromGrid(option)
+            withAnimation { proxy.scrollTo(Anchor.trend, anchor: .top) }
+        } label: {
             HealthCard(inset: 12) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -136,7 +117,7 @@ struct AnalysisPage: View {
                         }
                     }
                     Text(option.rawValue).font(.subheadline.bold())
-                    ReadingLine(value: option.number(median), unit: option.unit,
+                    ReadingLine(value: option.number(median), unit: median == nil ? "" : option.unit,
                                 font: .system(.title3, design: .rounded, weight: .bold), unitFont: .caption2)
                 }
                 .minimumScaleFactor(0.6)
@@ -151,19 +132,12 @@ struct AnalysisPage: View {
 private struct AnalysisHeader: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var period: TrendPeriod
-    let metric: AnalysisMetric
-    let series: AnalysisSeries
     let days: [Date]
 
     private var dateLabel: String {
         guard let start = days.first, let end = days.last else { return "—" }
         let style = Date.FormatStyle().month().day().locale(Locale(identifier: "zh_CN"))
         return "\(start.formatted(style)) 至 \(end.formatted(style))"
-    }
-
-    private var rangeLabel: String {
-        guard let range = series.range else { return "本期区间  —" }
-        return "本期区间  \(metric.number(range.lowerBound)) – \(metric.number(range.upperBound)) \(metric.unit)"
     }
 
     var body: some View {
@@ -177,64 +151,56 @@ private struct AnalysisHeader: View {
                 }
                 .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 190)
             }
-            VStack(alignment: .leading, spacing: 13) {
-                layout {
-                    Label("\(metric.rawValue) · 中位数", systemImage: metric.symbol).font(.headline)
-                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    Text(dateLabel).font(.caption)
-                }
-                .minimumScaleFactor(0.68)
-                layout {
-                    ReadingLine(value: metric.number(series.median), unit: metric.unit,
-                                font: typeSize.isAccessibilitySize ? .largeTitle.bold() : .system(size: 46, weight: .bold, design: .rounded),
-                                unitFont: .subheadline.bold(), unitColor: .white)
-                        .layoutPriority(1)
-                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    if !series.points.isEmpty {
-                        Sparkline(values: series.dailyValues, color: HealthStyle.mint)
-                            .frame(maxWidth: 125).frame(height: 48)
-                    }
-                }
-                Text(rangeLabel).font(.subheadline.weight(.medium)).monospacedDigit().foregroundStyle(.white.opacity(0.88))
-            }
-            .padding(18).background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white.opacity(0.22), lineWidth: 1))
+            Text(dateLabel).font(.subheadline.weight(.medium)).monospacedDigit().foregroundStyle(.white.opacity(0.9))
         }
     }
 }
 
 private struct AnalysisTrendCard: View {
-    let metric: AnalysisMetric
-    let series: AnalysisSeries
-    let days: [Date]
-    let message: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Binding var metric: AnalysisMetric
+    let trend: AnalysisTrend
+    private var series: AnalysisSeries { trend.series }
 
     var body: some View {
         HealthCard {
             VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    CardHeading(title: "\(metric.rawValue)趋势", symbol: "chart.xyaxis.line", color: metric.color)
-                    Spacer(minLength: 4)
-                    if !series.points.isEmpty {
-                        StatusBadge(title: "记录 \(series.points.count) 天", color: metric.color)
+                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                layout {
+                    Menu {
+                        Picker("选择指标", selection: $metric) {
+                            ForEach(AnalysisMetric.allCases, id: \.self) { option in
+                                Label(option.rawValue, systemImage: option.symbol).tag(option)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            CardHeading(title: metric.rawValue, symbol: metric.symbol, color: metric.color)
+                            Image(systemName: "chevron.down").font(.caption.bold())
+                        }
+                        .frame(minHeight: 44)
                     }
+                    .accessibilityLabel("选择指标，当前为\(metric.rawValue)")
+                    if typeSize < .xxLarge { Spacer(minLength: 4) }
+                    if let recorded = trend.recordedLabel { StatusBadge(title: recorded, color: metric.color) }
                 }
-                if let median = series.median, let first = days.first, let last = days.last, first < last {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        ReadingLine(value: metric.number(median), unit: metric.unit,
-                                    font: .system(.largeTitle, design: .rounded, weight: .bold), unitFont: .subheadline)
-                            .layoutPriority(1)
-                        Spacer()
-                        Text("虚线为中位数").font(.caption).foregroundStyle(HealthStyle.muted)
-                    }
-                    .minimumScaleFactor(0.7).monospacedDigit()
-                    chart(median: median, domain: first...last)
-                } else {
+                if let message = trend.message {
                     VStack(spacing: 12) {
                         Image(systemName: "chart.line.uptrend.xyaxis").font(.largeTitle).accessibilityHidden(true)
                         Text(message).font(.subheadline).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, minHeight: 138).foregroundStyle(HealthStyle.muted)
+                } else if let median = series.median, let first = trend.days.first, let last = trend.days.last, first < last {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("本期中位数").font(.caption).foregroundStyle(HealthStyle.muted)
+                        ReadingLine(value: metric.number(median), unit: metric.unit,
+                                    font: .system(.largeTitle, design: .rounded, weight: .bold), unitFont: .subheadline)
+                        if let range = trend.rangeLabel {
+                            Text(range).font(.subheadline).monospacedDigit().foregroundStyle(HealthStyle.muted)
+                        }
+                    }
+                    chart(median: median, domain: first...last).id(metric)
+                    Text("虚线为本期中位数").font(.caption).foregroundStyle(HealthStyle.muted)
                 }
                 Text(metric.explanation).font(.caption).foregroundStyle(HealthStyle.muted).lineSpacing(3)
             }
@@ -268,7 +234,7 @@ private struct AnalysisTrendCard: View {
         let day = PlottableValue<Date>.value("日期", point.day)
         let reading = PlottableValue<Double>.value(metric.rawValue, point.value)
         let segment = PlottableValue<Int>.value("连续记录", point.series)
-        let symbolArea: CGFloat = days.count == 7 ? 45 : 24
+        let symbolArea: CGFloat = series.dailyValues.count == TrendPeriod.week.rawValue ? 45 : 24
         AreaMark(x: day, yStart: .value("下界", series.verticalDomain.lowerBound), yEnd: reading, series: segment)
             .foregroundStyle(LinearGradient(colors: [metric.color.opacity(0.3), metric.color.opacity(0.015)],
                                             startPoint: .top, endPoint: .bottom))

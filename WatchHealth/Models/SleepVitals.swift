@@ -111,7 +111,7 @@ struct SleepData: Sendable {
         self.mode = mode
         self.stages = stages
         hasUnstagedSleep = summaries.first?.hasUnstagedSleep == true
-        debtDurations = mode == .night ? summaries.prefix(7).map { $0.isOngoing ? nil : $0.recordedSleepDuration } : []
+        debtDurations = mode == .night ? summaries.prefix(SleepDebt.windowNights).map { $0.isOngoing ? nil : $0.recordedSleepDuration } : []
         vitalNights = mode == .night && stages != nil ? summaries : []
     }
 

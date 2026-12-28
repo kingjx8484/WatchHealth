@@ -30,13 +30,25 @@ enum DashboardRoute: Hashable {
     }
 }
 
+struct DetailFilters: Equatable {
+    var period: TrendPeriod
+    var showWeek = false
+    var export = ExportOptions()
+}
+
 struct TabNavigation {
     var selection: AppTab = .today
     private var paths: [AppTab: [DashboardRoute]] = [:]
+    private var filters: [AppTab: [DashboardRoute: DetailFilters]] = [:]
 
     subscript(tab: AppTab) -> [DashboardRoute] {
         get { paths[tab] ?? [] }
         set { paths[tab] = newValue }
+    }
+
+    subscript(tab: AppTab, route: DashboardRoute) -> DetailFilters {
+        get { filters[tab]?[route] ?? DetailFilters(period: route.metricDestination?.period ?? .week) }
+        set { filters[tab, default: [:]][route] = newValue }
     }
 }
 
@@ -57,6 +69,11 @@ struct TabShell: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { FloatingTabBar(selection: $navigation.selection) }
+        .sheet(item: Binding(get: { model.exports.sharing }, set: { item in
+            if item == nil { model.exports.finishSharing() }
+        })) { file in
+            ExportShareSheet(file: file) { model.exports.finishSharing(id: file.id) }
+        }
         .overlay {
             if scenePhase != .active { HealthStyle.canvas.ignoresSafeArea() }
         }
@@ -87,22 +104,23 @@ struct TabShell: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: DashboardRoute.self) { route in
-                destination(route).toolbar(.visible, for: .navigationBar)
+                destination(route, in: tab).toolbar(.visible, for: .navigationBar)
             }
         }
     }
 
     @ViewBuilder
-    private func destination(_ route: DashboardRoute) -> some View {
+    private func destination(_ route: DashboardRoute, in tab: AppTab) -> some View {
+        let filters = Binding(get: { navigation[tab, route] }, set: { navigation[tab, route] = $0 })
         switch route {
         case .sleep:
-            liveDetail { SleepDetailView(metric: .sleep, manager: $0) }
+            liveDetail { SleepDetailView(metric: .sleep, manager: $0, showWeek: filters.showWeek) }
         case .recording(let identifier):
             liveDetail { ECGDetailView(identifier: identifier, manager: $0) }
         case .metric, .groupMetric:
             liveDetail { manager in
                 if let target = route.metricDestination {
-                    MetricDetailView(metric: target.metric, manager: manager, initialPeriod: target.period)
+                    MetricDetailView(metric: target.metric, manager: manager, period: filters.period)
                 } else {
                     Text("找不到这项指标，请返回重试。")
                 }
@@ -110,7 +128,7 @@ struct TabShell: View {
         case .group(let group):
             MetricGroupView(group: group, model: model)
         case .export:
-            liveDetail { ExportView(manager: $0) }
+            liveDetail { ExportView(manager: $0, options: filters.export) }
         }
     }
 

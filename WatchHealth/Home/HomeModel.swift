@@ -95,6 +95,7 @@ final class HomeModel {
     private(set) var manager: HealthKitManager? = HealthKitManager()
     let log = DailyLog()
     let goals = GoalPreferences()
+    let exports = ExportSession()
     private(set) var readings = TodayReadings()
     private var reports = ReportVersions()
     private let cache = SampleCache()
@@ -103,6 +104,7 @@ final class HomeModel {
     private(set) var backgroundEnabled = UserDefaults.standard.bool(forKey: HomeModel.observerKey)
     private(set) var updatingDelivery = false
     private static let retryKey = "WatchHealth.pendingSyncs"
+    @ObservationIgnored private var maintenance: Task<Void, Never>?
     @ObservationIgnored private var pending: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var signals = SyncSignals()
     private let refreshes = RefreshCoordinator()
@@ -126,7 +128,7 @@ final class HomeModel {
 
     var syncMessage: String? {
         if hasSyncFailures { return "部分指标未能同步，请解锁设备后下拉重试。" }
-        if deliveryUnavailable { return backgroundMessage }
+        if deliveryUnavailable && !updatingDelivery { return backgroundMessage }
         return nil
     }
 
@@ -179,7 +181,7 @@ final class HomeModel {
             self?.failedSyncs.insert(metric.id)
         }) { [weak self] metric in
             guard let self else { return }
-            await self.synchronize(metric, fromObserver: true)
+            await self.synchronize(metric, pass: .observer)
         }
     }
 
@@ -193,15 +195,16 @@ final class HomeModel {
         if access != .requested {
             let startedIn = generation
             let status = await manager.accessStatus()
-            guard startedIn == generation, access != .requested, backgroundEnabled,
-                  !Task.isCancelled, status.access == .requested else { return }
+            guard startedIn == generation, access != .requested, backgroundEnabled, !Task.isCancelled else { return }
+            exports.revalidate(status)
+            guard status.access == .requested else { return }
             manager.pendingReadIDs = status.pending
             self.manager = manager
         }
         if pendingDelivery == .enable { await updateDelivery(.enable, using: manager) }
         for metric in HealthMetric.all where failedSyncs.contains(metric.id) {
             guard backgroundEnabled else { return }
-            await synchronize(metric, fromObserver: true)
+            await synchronize(metric, pass: .observer)
         }
     }
 
@@ -234,14 +237,13 @@ final class HomeModel {
     func suspendReadings() {
         invalidateReadings()
         refreshes.cancel()
-        cancelForegroundSyncs()
-    }
-
-    private func cancelForegroundSyncs() {
-        for (identifier, work) in pending where !signals.hasObserver(identifier) { work.cancel() }
     }
 
     private func invalidateReadings() {
+        maintenance?.cancel()
+        maintenance = nil
+        for (identifier, work) in pending where !signals.hasObserver(identifier) { work.cancel() }
+        exports.discardPrepared()
         generation += 1
         readings = TodayReadings()
         access = .checking
@@ -252,10 +254,10 @@ final class HomeModel {
         invalidateReadings()
         log.load(at: Date())
         guard let manager else {
+            exports.finishSharing()
             access = .unavailable
             return
         }
-        if isRefreshing { cancelForegroundSyncs() }
         await refreshes.submit(requestAccess: requestAccess) { [self] request in
             await refreshAll(using: manager, requestAccess: request)
         }
@@ -273,6 +275,7 @@ final class HomeModel {
         }
         let status = await source.accessStatus(requestAccess: requestAccess)
         guard startedIn == generation, !Task.isCancelled else { return }
+        exports.revalidate(status)
         var manager = source
         manager.pendingReadIDs = status.pending
         self.manager = manager
@@ -292,48 +295,64 @@ final class HomeModel {
                 readings.snapshots[metric.id] = MetricSnapshot(latest: .empty, today: .empty)
                 continue
             }
-            await synchronize(metric, fromObserver: false)
+            await synchronize(metric, pass: .foreground)
+        }
+        guard canPublish(startedIn), !Task.isCancelled, !refreshes.hasPending else { return }
+        maintenance = Task(priority: .utility) { @MainActor [self] in
+            for metric in HealthMetric.all {
+                guard canPublish(startedIn), !Task.isCancelled else { return }
+                await synchronize(metric, pass: .maintenance)
+            }
         }
     }
 
-    private func synchronize(_ metric: HealthMetric, fromObserver: Bool) async {
+    private func loadSnapshot(_ metric: HealthMetric, using manager: HealthKitManager) async {
+        let startedIn = generation
+        let revision = revision(for: metric)
+        let now = Date()
+        guard canPublish(startedIn, at: now) else { return }
+        let snapshot = await manager.snapshot(for: metric, at: now)
+        guard !Task.isCancelled, canPublish(startedIn), revision == self.revision(for: metric) else { return }
+        if !snapshot.latest.hasValue { exports.invalidate(metricID: metric.id) }
+        if readings.replace(snapshot, for: metric.id) { invalidateReports(for: metric) }
+    }
+
+    private func synchronize(_ metric: HealthMetric, pass: SyncPass) async {
+        guard !Task.isCancelled, let source = manager, source.canQuery(metric.sampleType) else { return }
+        if pass.readsSnapshot(visible: canPublish(generation)) {
+            if pass == .observer { invalidateReports(for: metric) }
+            await loadSnapshot(metric, using: source)
+        }
+        guard pass.waitsForCache else { return }
         while let cancelled = pending[metric.id], cancelled.isCancelled {
             await cancelled.value
         }
         guard !Task.isCancelled, manager?.canQuery(metric.sampleType) == true else { return }
-        signals.enqueue(metric.id, fromObserver: fromObserver, busy: pending[metric.id] != nil)
+        signals.enqueue(metric.id, fromObserver: pass == .observer, busy: pending[metric.id] != nil)
         if let work = pending[metric.id] {
             await work.value
             return
         }
         let work = Task<Void, Never> { @MainActor [self] in
             repeat {
-                guard !Task.isCancelled, let manager, manager.canQuery(metric.sampleType) else { break }
-                await syncOnce(metric, using: manager)
+                guard !Task.isCancelled, let current = self.manager,
+                      let action = CacheAction(permitted: current.canQuery(metric.sampleType), observed: signals.hasObserver(metric.id),
+                                               snapshot: readings.snapshots[metric.id]) else { break }
+                await maintainCache(metric, using: current, action: action)
             } while signals.takeRepeat(metric.id)
-            let observed = signals.finish(metric.id)
-            if observed, !Task.isCancelled, manager?.canQuery(metric.sampleType) == true, canPublish(generation) {
-                invalidateReports(for: metric)
-            }
+            _ = signals.finish(metric.id)
             pending[metric.id] = nil
         }
         pending[metric.id] = work
         await work.value
     }
 
-    private func syncOnce(_ metric: HealthMetric, using manager: HealthKitManager) async {
-        let startedIn = generation
-        let now = Date()
-        var snapshot: MetricSnapshot?
-        if canPublish(startedIn, at: now) { snapshot = await manager.snapshot(for: metric, at: now) }
-        guard !Task.isCancelled else { return }
-        if let snapshot, canPublish(startedIn) {
-            if readings.replace(snapshot, for: metric.id) { invalidateReports(for: metric) }
-        }
+    private func maintainCache(_ metric: HealthMetric, using manager: HealthKitManager, action: CacheAction) async {
         do {
-            if let snapshot, case .empty = snapshot.latest {
+            switch action {
+            case .discard:
                 try await cache.discard(metric)
-            } else {
+            case .synchronize:
                 _ = try await cache.synchronize(metric, using: manager)
             }
             failedSyncs.remove(metric.id)

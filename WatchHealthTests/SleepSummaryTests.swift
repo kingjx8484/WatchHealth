@@ -12,6 +12,39 @@ final class SleepSummaryTests: XCTestCase {
         )
     }
 
+    private func sleepTotals(_ segments: [SleepSummary.Segment], at minute: Double) throws -> (today: String, night: TimeInterval?) {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let now = midnight.addingTimeInterval(minute * 60)
+        let interval = HealthKitManager.todayInterval(at: now, calendar: calendar)
+        let today = SleepSummary(segments: segments, within: interval)
+        let window = try XCTUnwrap(SleepSummary.windows(at: now, count: 1, calendar: calendar).first)
+        let night = SleepSummary(segments: segments, within: window, asOf: now)
+        let readings = NightReading.aggregate(nights: [night], hrv: [], heartRate: [])
+        let duration = try XCTUnwrap(today.recordedSleepDuration)
+        return (MetricFormatter.summary(.value(.sleepDuration(duration)), for: .sleep), readings.first?.seconds)
+    }
+
+    func testMoreRecordsCountsOnlyPostMidnightPartOfCrossingSleep() throws {
+        let totals = try sleepTotals([segment(.asleepCore, -60, 420)], at: 600)
+        XCTAssertEqual(totals.today, "零点后睡眠（含小憩） 7 小时")
+        XCTAssertEqual(totals.night, 8 * 3600)
+        XCTAssertEqual(MetricFormatter.summary(.empty, for: .sleep), "零点后睡眠（含小憩） —")
+        XCTAssertEqual(MetricFormatter.summary(.failed, for: .sleep), "零点后睡眠（含小憩） 汇总失败")
+    }
+
+    func testMoreRecordsIncludesAfternoonNapButLastNightDoesNot() throws {
+        let totals = try sleepTotals([segment(.asleepCore, -60, 420), segment(.asleepDeep, 780, 810)], at: 900)
+        XCTAssertEqual(totals.today, "零点后睡眠（含小憩） 7 小时 30 分")
+        XCTAssertEqual(totals.night, 8 * 3600)
+    }
+
+    func testMoreRecordsClipsNewEveningSleepAtNowAndKeepsLastNightSeparate() throws {
+        let totals = try sleepTotals([segment(.asleepREM, -60, 420), segment(.asleepCore, 1320, 1500)], at: 1365)
+        XCTAssertEqual(totals.today, "零点后睡眠（含小憩） 7 小时 45 分")
+        XCTAssertEqual(totals.night, 8 * 3600)
+    }
+
     func testOverlapsPreferAwakeAndNeverDoubleCount() {
         let interval = DateInterval(start: midnight, duration: 120 * 60)
         let summary = SleepSummary(segments: [

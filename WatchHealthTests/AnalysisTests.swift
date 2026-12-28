@@ -85,9 +85,9 @@ final class AnalysisTests: XCTestCase {
 
     func testEmptyAndFailedReadingsHaveNoFabricatedPoints() {
         let history = AnalysisHistory(at: day(0), calendar: calendar, failed: [.variability])
-        XCTAssertFalse(history.hasRecords)
-        XCTAssertFalse(AnalysisHistory(at: day(0), calendar: calendar, daily: [.variability: [point(-30, 45)]]).hasRecords)
-        XCTAssertTrue(AnalysisHistory(at: day(0), calendar: calendar, daily: [.daylight: [point(0, 0)]]).hasRecords)
+        XCTAssertFalse(history.hasRecords(in: .month))
+        XCTAssertFalse(AnalysisHistory(at: day(0), calendar: calendar, daily: [.variability: [point(-30, 45)]]).hasRecords(in: .month))
+        XCTAssertTrue(AnalysisHistory(at: day(0), calendar: calendar, daily: [.daylight: [point(0, 0)]]).hasRecords(in: .month))
         XCTAssertEqual(history.failed, [.variability, .stress])
         for metric in AnalysisMetric.allCases {
             let series = history.series(metric, in: .month)
@@ -95,6 +95,107 @@ final class AnalysisTests: XCTestCase {
             XCTAssertNil(series.range)
             XCTAssertTrue(series.points.isEmpty)
         }
+    }
+
+    private func trend(_ selection: AnalysisSelection, history: AnalysisHistory?, access: HealthAccess = .requested,
+                       needsGuide: Bool = false) -> AnalysisTrend {
+        AnalysisTrend(selection: selection, history: history, access: access, needsAccessGuide: needsGuide,
+                      at: day(0), calendar: calendar)
+    }
+
+    func testGridAndMenuShareSelectionAndGridCollapsesEvenWhenReselecting() {
+        var selection = AnalysisSelection()
+        XCTAssertFalse(selection.gridExpanded)
+        XCTAssertEqual(AnalysisSelection.gridTitle, "全部 6 项 · 本期中位数")
+        selection.period = .month
+        selection.metric = .exercise
+        for option in AnalysisMetric.allCases {
+            selection.gridExpanded = true
+            selection.selectFromGrid(option)
+            XCTAssertEqual(selection.metric, option)
+            XCTAssertFalse(selection.gridExpanded)
+            XCTAssertEqual(selection.period, .month)
+            selection.gridExpanded = true
+            selection.selectFromGrid(option)
+            XCTAssertFalse(selection.gridExpanded)
+        }
+        selection.period = .week
+        XCTAssertEqual(selection.metric, .daylight)
+        selection.metric = .resting
+        XCTAssertEqual(selection.period, .week)
+    }
+
+    func testSwitchToMissingMetricClearsChartMedianRangeAndRecordedCount() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.resting: [point(-2, 54), point(0, 62)]])
+        var selection = AnalysisSelection()
+        selection.metric = .resting
+        let populated = trend(selection, history: history)
+        XCTAssertNil(populated.message)
+        XCTAssertEqual(populated.recordedLabel, "已记录 2 天")
+        XCTAssertEqual(populated.series.median, 58)
+        XCTAssertEqual(populated.rangeLabel, "本期范围 54 – 62 次/分")
+        selection.selectFromGrid(.exercise)
+        for period in TrendPeriod.allCases {
+            selection.period = period
+            let empty = trend(selection, history: history)
+            XCTAssertEqual(empty.message, "近 \(period.rawValue) 天暂无可读记录")
+            XCTAssertNil(empty.recordedLabel)
+            XCTAssertNil(empty.series.median)
+            XCTAssertNil(empty.rangeLabel)
+            XCTAssertTrue(empty.series.points.isEmpty)
+            XCTAssertFalse(empty.showsAccessGuide)
+        }
+    }
+
+    func testTrendLoadingFailureAndInsufficientStressNeverDisplayZero() {
+        let selection = AnalysisSelection()
+        let insufficient = AnalysisHistory(at: day(0), calendar: calendar, daily: [.variability: [point(0, 54)]])
+        let failed = AnalysisHistory(at: day(0), calendar: calendar, failed: [.variability])
+        let loading = trend(selection, history: nil)
+        let error = trend(selection, history: failed)
+        let sparse = trend(selection, history: insufficient)
+        XCTAssertEqual(loading.message, "正在读取近期记录…")
+        XCTAssertEqual(error.message, "读取失败，请解锁设备后下拉重试。")
+        XCTAssertEqual(sparse.message, "心率变异性记录不足，暂时无法计算压力分。")
+        for result in [loading, error, sparse] {
+            XCTAssertNil(result.series.median)
+            XCTAssertTrue(result.series.points.isEmpty)
+            XCTAssertNil(result.rangeLabel)
+            XCTAssertNil(result.recordedLabel)
+        }
+        XCTAssertTrue(AnalysisMetric.stress.explanation.contains("此前 28 天心率变异性日均值"))
+    }
+
+    func testTrendGuideTracksSelectedWindowAllMetricsAndPendingPermissions() {
+        let older = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: [point(-10, 0)]])
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        XCTAssertTrue(trend(selection, history: older).showsAccessGuide)
+        selection.period = .month
+        let month = trend(selection, history: older)
+        XCTAssertFalse(month.showsAccessGuide)
+        XCTAssertEqual(month.series.median, 0)
+        XCTAssertEqual(month.recordedLabel, "已记录 1 天")
+        XCTAssertNil(month.message)
+        XCTAssertTrue(trend(selection, history: older, needsGuide: true).showsAccessGuide)
+        XCTAssertFalse(trend(selection, history: nil).showsAccessGuide)
+    }
+
+    func testBlockedAccessOrFailedMetricCannotReusePreviousChartValues() {
+        let daily: [AnalysisMetric: [MetricTrend.Point]] = [.exercise: [point(0, 15)]]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: daily)
+        let failed = AnalysisHistory(at: day(0), calendar: calendar, daily: daily, failed: [.exercise])
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        for access in [HealthAccess.checking, .failed, .unavailable, .needsRequest] {
+            let blocked = trend(selection, history: history, access: access, needsGuide: true)
+            XCTAssertNotNil(blocked.message)
+            XCTAssertTrue(blocked.series.points.isEmpty)
+            XCTAssertNil(blocked.series.median)
+            XCTAssertNil(blocked.rangeLabel)
+        }
+        XCTAssertNil(failed.series(.exercise, in: .week).median)
+        XCTAssertTrue(trend(selection, history: failed).message?.contains("读取失败") == true)
     }
 
     func testCalendarWindowsRespectSpringForward() throws {

@@ -10,28 +10,48 @@ struct HomeView: View {
         let cards = TodayCards(readings: model.readings, day: DashboardDay(at: Date()), access: model.access,
                                refreshing: model.isRefreshing, counts: model.log.counts,
                                goals: model.goals.values)
+        let layout = TodayLayout(cards: cards, hasPendingTypes: model.authorization.hasPendingTypes,
+                                 baselineDismissed: baselineDismissed, syncMessage: model.syncMessage)
         DashboardPage(tab: .today) {
-            RecoveryHeader(date: model.log.date, cards: cards)
+            RecoveryHeader(date: model.log.date, cards: cards, showsSummary: layout.showsSummary)
         } content: {
-            if model.needsAccessGuide {
-                HealthAccessPanel()
+            ForEach(layout.sections, id: \.self) { section in
+                switch section {
+                case .loading(let message): ProgressView(message)
+                case .connection: connectionCard
+                case .accessGuide: HealthAccessPanel()
+                case .retry(let message):
+                    Label(message, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(HealthStyle.muted)
+                case .quickRecords: QuickRecordCard(log: model.log, goals: model.goals.values)
+                case .state: DailyStateCard(state: cards.state, message: cards.stateMessage)
+                case .baseline:
+                    BaselineCard(days: cards.report.baselineDays, message: cards.baselineMessage) { baselineDismissed = true }
+                case .habits: HabitsCard(habits: cards.habits, note: cards.habitNote)
+                case .activity: ActivityCard(rings: cards.rings, note: cards.activityNote)
+                case .metrics: MetricGrid(cards: cards)
+                }
             }
-            if let message = model.syncMessage {
-                Label(message, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(HealthStyle.muted)
-            }
-            if cards.showsBaseline(dismissed: baselineDismissed) {
-                BaselineCard(days: cards.report.baselineDays, message: cards.baselineMessage) { baselineDismissed = true }
-            }
-            DailyStateCard(state: cards.state, message: cards.stateMessage)
-            HabitsCard(habits: cards.habits, note: cards.habitNote)
-            ActivityCard(rings: cards.rings, note: cards.activityNote)
-            BreathingCard(log: model.log)
-            WaterCard(log: model.log, goals: model.goals.values)
-            MetricGrid(cards: cards)
         }
         .foregroundStyle(HealthStyle.ink)
         .refreshable { await model.refresh() }
         .task { await model.refreshIfDayChanged() }
+    }
+
+    private var connectionCard: some View {
+        HealthCard {
+            VStack(alignment: .leading, spacing: 12) {
+                CardHeading(title: TodayLayout.connectionTitle, symbol: "heart.fill", color: HealthStyle.rose)
+                Text(TodayLayout.connectionMessage).font(.subheadline).foregroundStyle(HealthStyle.muted)
+                Button {
+                    Task { await model.refresh(requestAccess: true) }
+                } label: {
+                    Text(TodayLayout.connectionAction).font(.subheadline.bold())
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                .disabled(!model.authorization.canRequest)
+            }
+        }
     }
 }
 

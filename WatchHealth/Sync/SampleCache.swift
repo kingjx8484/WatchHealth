@@ -16,6 +16,7 @@ actor SampleCache {
     }
 
     func discard(_ metric: HealthMetric) throws {
+        try Task.checkCancellation()
         try removeIfPresent(folder(for: metric))
         try removeLegacy(metric)
     }
@@ -44,22 +45,60 @@ actor SampleCache {
         if let entry, entry.window.canResume(cutoff: cutoff, now: now) {
             anchor = try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: entry.anchorData)
         }
-        let queryStart = anchor == nil ? cutoff : (entry?.window.queryStart ?? cutoff)
-        let changes: SampleChanges
-        do {
-            changes = try await read(queryStart, anchor)
-        } catch let error as HKError where error.code == .errorInvalidArgument && anchor != nil {
-            try Task.checkCancellation()
-            anchor = nil
-            changes = try await read(cutoff, nil)
-        }
-        try Task.checkCancellation()
-        let changed = anchor == nil || changes.received > 0 || entry?.window.retainedSince != cutoff
+        var window = anchor == nil ? nil : entry?.window
         var files: [Int: UUID] = anchor == nil ? [:] : (entry?.files ?? [:])
-        let update = CacheUpdate(existing: Set(files.keys), records: changes.additions, deleted: changes.deleted,
-                                 cutoff: cutoff, now: now, previousCutoff: entry?.window.retainedSince)
-        let window = CacheWindow(cutoff: cutoff, now: now, previous: anchor == nil ? nil : entry?.window,
-                                 deferredEnd: update.deferredEnd)
+        var changed = anchor == nil || window?.retainedSince != cutoff
+        var canRebuild = anchor != nil
+        var staged: Set<UUID> = []
+        defer {
+            for file in staged { try? removeIfPresent(folder.appending(path: file.uuidString)) }
+        }
+        while true {
+            try Task.checkCancellation()
+            let changes: SampleChanges
+            do {
+                changes = try await read(window?.queryStart ?? cutoff, anchor)
+            } catch let error as HKError where error.code == .errorInvalidArgument && canRebuild {
+                canRebuild = false
+                changed = true
+                anchor = nil
+                window = nil
+                files.removeAll()
+                continue
+            }
+            try Task.checkCancellation()
+            let more = try changes.hasNextPage(after: anchor)
+            changed = changed || more
+            let update = CacheUpdate(existing: Set(files.keys), records: changes.additions, deleted: changes.deleted,
+                                     cutoff: cutoff, now: now, previousCutoff: window?.retainedSince)
+            let next = CacheWindow(cutoff: cutoff, now: now, previous: window, deferredEnd: update.deferredEnd)
+            try apply(update, deleted: changes.deleted, window: next, folder: folder, files: &files, staged: &staged)
+            if more {
+                anchor = changes.anchor
+                window = next
+                continue
+            }
+            let archived: Data
+            if let entry, !changed, changes.anchor == anchor {
+                archived = entry.anchorData
+            } else {
+                archived = try NSKeyedArchiver.archivedData(withRootObject: changes.anchor, requiringSecureCoding: true)
+            }
+            let data = try JSONEncoder().encode(Index(window: next, anchorData: archived, files: files))
+            try Task.checkCancellation()
+            try data.write(to: indexURL, options: [.atomic, .completeFileProtection])
+            staged.subtract(files.values)
+            let retained = Set(files.values.map(\.uuidString))
+            for name in names where name != indexURL.lastPathComponent && !retained.contains(name) {
+                try removeIfPresent(folder.appending(path: name))
+            }
+            return changed
+        }
+    }
+
+    private func apply(_ update: CacheUpdate, deleted: Set<UUID>, window: CacheWindow, folder: URL,
+                       files: inout [Int: UUID], staged: inout Set<UUID>) throws {
+        let cutoff = window.retainedSince
         for bucket in update.expired { files[bucket] = nil }
         for bucket in update.affected {
             try Task.checkCancellation()
@@ -69,39 +108,26 @@ actor SampleCache {
                 do {
                     existing = try JSONDecoder().decode([SampleRecord].self, from: data)
                 } catch {
-                    try removeIfPresent(indexURL)
+                    try removeIfPresent(folder.appending(path: "index.json"))
                     throw error
                 }
             }
             let additions = update.additions[bucket] ?? []
-            if additions.isEmpty && !existing.contains(where: { $0.endDate < cutoff || changes.deleted.contains($0.id) }) {
+            if additions.isEmpty && !existing.contains(where: { $0.endDate < cutoff || deleted.contains($0.id) }) {
                 continue
             }
-            let records = SampleProcessing.merge(existing, additions: additions, deleted: changes.deleted,
-                                                 since: cutoff, before: now)
+            let records = SampleProcessing.merge(existing, additions: additions, deleted: deleted,
+                                                 since: cutoff, before: window.lastSync)
             guard !records.isEmpty else {
                 files[bucket] = nil
                 continue
             }
-            let file = UUID()
+            let file = files[bucket].flatMap { staged.contains($0) ? $0 : nil } ?? UUID()
+            staged.insert(file)
             let data = try JSONEncoder().encode(records)
             try data.write(to: folder.appending(path: file.uuidString), options: [.atomic, .completeFileProtection])
             files[bucket] = file
         }
-        try Task.checkCancellation()
-        let archived: Data
-        if let entry, changes.anchor == anchor {
-            archived = entry.anchorData
-        } else {
-            archived = try NSKeyedArchiver.archivedData(withRootObject: changes.anchor, requiringSecureCoding: true)
-        }
-        let data = try JSONEncoder().encode(Index(window: window, anchorData: archived, files: files))
-        try data.write(to: indexURL, options: [.atomic, .completeFileProtection])
-        let retained = Set(files.values.map(\.uuidString))
-        for name in names where name != indexURL.lastPathComponent && !retained.contains(name) {
-            try removeIfPresent(folder.appending(path: name))
-        }
-        return changed
     }
 
     private func folder(for metric: HealthMetric) -> URL {

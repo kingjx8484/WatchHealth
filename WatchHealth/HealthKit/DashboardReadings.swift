@@ -33,6 +33,20 @@ extension ActivityReadings {
     }
 }
 
+extension Dashboard {
+    static func aggregateRecovery(
+        sleep: QueryResult<[SleepSummary]>, hrv: QueryResult<[TimedReading]> = .empty,
+        heartRate: QueryResult<[TimedReading]> = .empty
+    ) -> (RecoveryReport, Set<String>) {
+        var failed: Set<String> = []
+        if sleep.didFail { failed.insert(HealthMetric.sleep.id) }
+        if hrv.didFail { failed.insert(HKQuantityTypeIdentifier.heartRateVariabilitySDNN.rawValue) }
+        if heartRate.didFail { failed.insert(HKQuantityTypeIdentifier.heartRate.rawValue) }
+        let records = NightReading.aggregate(nights: sleep.payload ?? [], hrv: hrv.payload ?? [], heartRate: heartRate.payload ?? [])
+        return (RecoveryReport(newestFirst: records), failed)
+    }
+}
+
 extension HealthKitManager {
     func dashboard(at now: Date) async -> Dashboard {
         async let recovery = recoveryReport(at: now)
@@ -59,20 +73,17 @@ extension HealthKitManager {
 
     private func recoveryReport(at now: Date) async -> (RecoveryReport, Set<String>) {
         let result = await sleepNights(at: now, count: RecoveryReport.historyDays + 1)
-        if result.didFail { return (RecoveryReport(), [HealthMetric.sleep.id]) }
         guard !Task.isCancelled, case .value(let nights) = result,
               let start = nights.compactMap({ $0.segments.first?.start }).min(),
-              let end = nights.compactMap({ $0.segments.last?.end }).max() else { return (RecoveryReport(), []) }
+              let end = nights.compactMap({ $0.segments.last?.end }).max() else {
+            return Dashboard.aggregateRecovery(sleep: result)
+        }
         let interval = DateInterval(start: start, end: end)
         async let hrv = readings(.heartRateVariabilitySDNN, unit: .milliseconds, in: interval)
         async let pulse = readings(.heartRate, unit: .perMinute, in: interval)
         let samples = await (hrv, pulse)
         guard !Task.isCancelled else { return (RecoveryReport(), []) }
-        var failed: Set<String> = []
-        if samples.0.didFail { failed.insert(HKQuantityTypeIdentifier.heartRateVariabilitySDNN.rawValue) }
-        if samples.1.didFail { failed.insert(HKQuantityTypeIdentifier.heartRate.rawValue) }
-        let records = NightReading.aggregate(nights: nights, hrv: samples.0.payload ?? [], heartRate: samples.1.payload ?? [])
-        return (RecoveryReport(newestFirst: records), failed)
+        return Dashboard.aggregateRecovery(sleep: result, hrv: samples.0, heartRate: samples.1)
     }
 
     func readings(

@@ -39,7 +39,8 @@ struct SleepPage: View {
         DashboardPage(tab: .sleep) {
             SleepHeader(mode: $mode, selection: $selection, date: request.day, today: today,
                         historyReady: historyReady,
-                        stages: stages, score: score, conclusion: vitals?.conclusion)
+                        stages: stages, score: score, scoreCaption: SleepScore.caption(for: response, mode: mode),
+                        conclusion: vitals?.conclusion)
         } content: {
             if home.needsAccessGuide || home.readings.snapshots[HealthMetric.sleep.id]?.hasReadableData == false {
                 HealthAccessPanel()
@@ -62,8 +63,9 @@ struct SleepPage: View {
                         Text("记录结束后再计算参考分、睡眠债和建议。")
                             .font(.subheadline).foregroundStyle(HealthStyle.muted)
                     } else if response != nil, response?.didFail != true {
-                        SleepDebtCard(goalMinutes: home.goals.binding(for: .sleep),
-                                      debt: data?.debt(goal: goal), isToday: request.day == today)
+                        let summary = SleepDebtSummary(debt: data?.debt(goal: goal), through: request.day,
+                                                       today: today, calendar: calendar)
+                        SleepDebtCard(goalMinutes: home.goals.binding(for: .sleep), summary: summary)
                     }
                     if let score { SleepScoreCard(score: score, goal: goal) }
                     if let vitals {
@@ -153,6 +155,7 @@ private struct SleepHeader: View {
     let historyReady: Bool
     let stages: SleepStages?
     let score: SleepScore?
+    let scoreCaption: String?
     let conclusion: SleepVitals.Conclusion?
 
     private var isToday: Bool { date == today }
@@ -207,12 +210,19 @@ private struct SleepHeader: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if isNight {
-                    if typeSize.isAccessibilitySize {
-                        ReadingLine(value: score.map { String($0.total) } ?? "—", unit: "睡眠参考分",
-                                    font: .largeTitle.bold(), unitFont: .headline, unitColor: lavender)
-                    } else {
-                        scoreRing
+                    VStack(spacing: 10) {
+                        if typeSize.isAccessibilitySize {
+                            ReadingLine(value: score.map { String($0.total) } ?? "—", unit: "睡眠参考分",
+                                        font: .largeTitle.bold(), unitFont: .headline, unitColor: lavender)
+                        } else {
+                            scoreRing
+                        }
+                        if let scoreCaption {
+                            Text(scoreCaption).font(.caption).foregroundStyle(lavender)
+                                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
+                    .frame(maxWidth: typeSize >= .xxLarge ? .infinity : 150)
                 } else {
                     Image(systemName: "cloud.sun.fill").font(.system(size: 64))
                         .foregroundStyle(.white.opacity(0.86), Color.yellow.opacity(0.9))
@@ -301,6 +311,6 @@ private struct SleepHeader: View {
         }
         .aspectRatio(1, contentMode: .fit).frame(minWidth: 112, idealWidth: 132, maxWidth: 144)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(score.map { "睡眠参考分，\($0.total) 分" } ?? "睡眠参考分，暂无记录")
+        .accessibilityLabel(score.map { "睡眠参考分，\($0.total) 分" } ?? "睡眠参考分，暂未评分")
     }
 }

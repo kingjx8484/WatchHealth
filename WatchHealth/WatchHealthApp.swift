@@ -24,6 +24,7 @@ final class WatchHealthDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        try? FileManager.default.removeItem(at: ExportFile.directory)
         home.restoreObservers()
         return true
     }

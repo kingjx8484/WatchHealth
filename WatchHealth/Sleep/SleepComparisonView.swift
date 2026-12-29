@@ -92,13 +92,13 @@ struct SleepComparisonView: View {
 
     private func rows(_ items: [SleepComparison.Row]) -> some View {
         ForEach(items) { row in
-            VStack(alignment: .leading, spacing: 5) {
-                Text(row.title).font(.headline)
-                Text("所选晚：\(row.selectedLabel)")
-                Text("对照晚：\(row.referenceLabel)")
-                Text("差值：\(row.differenceLabel)").fontWeight(.medium)
+            VStack(alignment: .leading, spacing: 9) {
+                Text(row.title).font(.title3.bold())
+                Text("所选晚：\(row.selectedLabel)").font(.title3)
+                Text("对照晚：\(row.referenceLabel)").font(.title3)
+                Text("差值：\(row.differenceLabel)").font(.title3.weight(.medium))
             }
-            .monospacedDigit().accessibilityElement(children: .combine)
+            .padding(.vertical, 6).monospacedDigit().accessibilityElement(children: .combine)
         }
     }
 

@@ -65,9 +65,9 @@ struct SleepSegmentRow: View {
             } else {
                 Circle().stroke(.secondary).frame(width: 9, height: 9)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(row.title) · \(duration)").font(.subheadline.weight(.medium))
-                Text(time).font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("\(row.title) · \(duration)").font(.headline)
+                Text(time).font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

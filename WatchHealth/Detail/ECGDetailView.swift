@@ -15,9 +15,9 @@ struct ECGRecordRow: View {
                 Text(end).font(.subheadline).foregroundStyle(.secondary)
             }
             Text(MetricFormatter.ecgClassification(recording.classification))
-                .font(.headline)
+                .font(.title2.bold())
             Text("平均心率：\(MetricFormatter.ecgHeartRate(recording))")
-                .font(.subheadline)
+                .font(.title3.weight(.medium))
         }
         .monospacedDigit()
         .padding(.vertical, 4)
@@ -105,7 +105,7 @@ private struct ECGWaveformChart: View, Equatable {
                 Text("原始 \(data.originalCount) 点，抽稀显示 \(data.points.count) 点。")
             }
         }
-        .font(.caption)
+        .font(.footnote)
         .foregroundStyle(.secondary)
         .padding(.vertical, 8)
     }

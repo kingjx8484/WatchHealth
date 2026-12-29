@@ -455,9 +455,25 @@ final class SleepInsightsTests: XCTestCase {
         XCTAssertEqual(summary.coverage, "截至1月1日 · 近 7 晚有 2 晚记录")
         XCTAssertEqual(summary.missing, "60 分钟")
         XCTAssertEqual(summary.excluded, "其余 5 晚未计入")
-        XCTAssertEqual(summary.estimateTitle, "今晚建议")
-        XCTAssertEqual(summary.estimate, "8 小时")
+        XCTAssertNil(summary.estimate)
+        XCTAssertEqual(debt?.suggestedMinutes, 480)
         XCTAssertEqual(summary.completion, debt?.completion)
+    }
+
+    func testDebtCardOnlyExplainsTheCapWhenItDisplaysTheEstimate() throws {
+        let sparse = try XCTUnwrap(SleepDebt(newestFirst: [14_400], goal: SleepGoal()))
+        let current = SleepDebtSummary(debt: sparse, through: midnight, today: midnight, calendar: calendar)
+        XCTAssertEqual(current.missing, "180 分钟")
+        XCTAssertNil(current.estimate)
+        XCTAssertFalse(current.message.contains("9 小时"))
+        let historical = SleepDebtSummary(debt: sparse, through: date(-1440), today: midnight, calendar: calendar)
+        XCTAssertEqual(historical.estimateTitle, "按当前目标回算")
+        XCTAssertEqual(historical.estimate, "9 小时")
+        let enough = SleepDebt(newestFirst: [14_400, 25_200, 25_200], goal: SleepGoal())
+        let tonight = SleepDebtSummary(debt: enough, through: midnight, today: midnight, calendar: calendar)
+        XCTAssertEqual(tonight.estimateTitle, "估算时长")
+        XCTAssertEqual(tonight.estimate, "9 小时")
+        XCTAssertTrue(tonight.message.contains("最多为 9 小时"))
     }
 
     func testFullWeekHasNoExcludedNoticeAndHistoricalDayUsesCurrentGoal() {
@@ -605,6 +621,34 @@ final class SleepInsightsTests: XCTestCase {
         XCTAssertEqual(west.component(.day, from: selected), 31)
         XCTAssertEqual(west.component(.hour, from: selected), 0)
         XCTAssertEqual(page.day(at: date(-2880), calendar: calendar), date(-2880))
+    }
+
+    func testSleepLaneHidesInteriorLabelsOnlyBelowTheSpacingBoundary() throws {
+        let stages = try XCTUnwrap(SleepStages(newestFirst: [night([segment(.asleepCore, 0, 180)])]))
+        XCTAssertEqual(stages.tickLabelIndices(width: 198, labelWidth: 40), [0, 1, 2, 3])
+        XCTAssertEqual(stages.tickLabelIndices(width: 197, labelWidth: 40), [0, 3])
+        XCTAssertEqual(stages.tickLabelIndices(width: 198, labelWidth: 41), [0, 3])
+        XCTAssertEqual(stages.tickLabelIndices(width: 420, labelWidth: 80), [0, 1, 2, 3])
+        XCTAssertEqual(stages.ticks.count, 4)
+    }
+
+    func testSleepLaneRetainsExactEndpointsWhenLabelsGetLarger() throws {
+        let stages = try XCTUnwrap(SleepStages(newestFirst: [night([segment(.asleepDeep, -30, 90)])]))
+        let indices = stages.tickLabelIndices(width: 260, labelWidth: 75)
+        XCTAssertEqual(indices.map { stages.ticks[$0] }, [date(-30), date(90)])
+        XCTAssertEqual(indices.compactMap { stages.tickOffset($0, width: 260) }, [0, 260])
+        let short = try XCTUnwrap(SleepStages(newestFirst: [night([segment(.asleepCore, 0, 1)])]))
+        XCTAssertEqual(short.tickLabelIndices(width: 160, labelWidth: 68), [0, 1])
+        XCTAssertEqual(short.ticks, [date(0), date(1)])
+    }
+
+    func testSleepLaneSkipsLabelsWhenCanvasOrTextHasNoValidWidth() throws {
+        let stages = try XCTUnwrap(SleepStages(newestFirst: [night([segment(.asleepCore, 0, 30)])]))
+        let invalid: [CGFloat] = [0, -1, .nan, .infinity]
+        for width in invalid {
+            XCTAssertTrue(stages.tickLabelIndices(width: width, labelWidth: 42).isEmpty)
+            XCTAssertTrue(stages.tickLabelIndices(width: 280, labelWidth: width).isEmpty)
+        }
     }
 
     func testLaneCoordinatesUseElapsedTimeWithoutExpandingTinyBarsIntoGaps() throws {

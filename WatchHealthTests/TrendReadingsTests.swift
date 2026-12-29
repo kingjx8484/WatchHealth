@@ -112,6 +112,19 @@ final class TrendReadingsTests: XCTestCase {
         XCTAssertEqual(rows.selection(day(0))?.detail, "低于本期中位数 不足 0.01 分钟")
     }
 
+    func testProminentReadingKeepsTheSamePrecisionAndGoalStateAsTheDailyList() throws {
+        let exercise = readings([point(day(-2), 0), point(day(-1), 29.999), point(day(0), 30)])
+        XCTAssertNil(exercise.selection(day(-3))?.reading)
+        XCTAssertEqual(exercise.selection(day(-2))?.reading?.number, "0")
+        let below = try XCTUnwrap(exercise.selection(day(-1))?.reading)
+        XCTAssertEqual(below.number, "不足 30")
+        XCTAssertEqual(below.detail, "分钟 · 未达成")
+        XCTAssertEqual(exercise.selection(day(0))?.reading?.detail, "分钟 · 达成")
+        let resting = readings([point(day(0), 62.5)], metric: .resting)
+        XCTAssertEqual(resting.selection(nil)?.reading?.number, "62.5")
+        XCTAssertEqual(resting.selection(nil)?.reading?.detail, "次/分")
+    }
+
     func testRealZeroGoalBoundaryAndCurrentPersonalGoalAreIndependentOfRings() {
         let input = [point(day(-4), 0), point(day(-2), 29.999), point(day(-1), 30), point(day(0), 45)]
         let initial = readings(input)

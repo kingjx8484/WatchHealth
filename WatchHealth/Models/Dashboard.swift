@@ -134,7 +134,16 @@ struct DailyHabits: Sendable {
         breathing = GoalProgress(breaths.map { Double($0) }, goal: goals.breathingMinutes)
     }
 
-    var completed: Int { [sleep, steps, daylight, exercise, breathing].filter(\.achieved).count }
+    private var progress: [GoalProgress] { [sleep, steps, daylight, exercise, breathing] }
+    var completed: Int { progress.filter(\.achieved).count }
+
+    var completionLabel: String {
+        let items = progress
+        let available = items.filter { $0.fraction != nil }.count
+        guard available > 0 else { return "暂无可评估项" }
+        if available < items.count { return "可评估 \(available) 项，达成 \(completed) 项" }
+        return "\(completed)/\(items.count) 达成"
+    }
 }
 
 struct ActivityReadings: Sendable {

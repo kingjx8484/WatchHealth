@@ -85,7 +85,9 @@ struct WeeklyReportSheet: View {
         let refreshed = await manager.analysisHistory(at: history.readAt, calendar: request.calendar, including: selected)
         guard !Task.isCancelled else { return }
         guard canShare(preview, using: refreshed) else { error = expired; return }
-        let renderer = ImageRenderer(content: WeeklyGraphic(report: preview).frame(width: 360).fixedSize(horizontal: false, vertical: true))
+        let graphic = WeeklyGraphic(report: preview).environment(\.dynamicTypeSize, .large)
+            .frame(width: 360).fixedSize(horizontal: false, vertical: true)
+        let renderer = ImageRenderer(content: graphic)
         renderer.scale = 3
         guard let image = renderer.uiImage else { error = "图片生成失败，请稍后重试。"; return }
         guard !Task.isCancelled, canShare(preview, using: refreshed) else { error = expired; return }
@@ -102,9 +104,10 @@ private struct WeeklyGraphic: View {
             Text(report.rangeLabel).font(.subheadline)
             Text("每日读数中位数").font(.headline).foregroundStyle(.mint)
             ForEach(report.rows) { row in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(row.metric.rawValue) · \(row.valueLabel)").font(.headline)
-                    Text(row.coverage).font(.caption)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(row.metric.rawValue).font(.headline)
+                    ReadingLine(value: MetricFormatter.trendNumber(row.median), unit: row.metric.unit, unitColor: .white)
+                    Text(row.coverage).font(.subheadline)
                 }
             }
             Text(report.note).font(.footnote)
@@ -112,7 +115,7 @@ private struct WeeklyGraphic: View {
         .monospacedDigit().foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
         .padding(22).frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(red: 0.09, green: 0.16, blue: 0.26))
-        .environment(\.dynamicTypeSize, .large).environment(\.locale, Locale(identifier: "zh_CN"))
+        .environment(\.locale, Locale(identifier: "zh_CN"))
         .accessibilityElement(children: .ignore).accessibilityLabel(report.accessibilityText)
     }
 }

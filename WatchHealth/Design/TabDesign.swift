@@ -50,16 +50,16 @@ struct HeaderSwitch<Option: Hashable>: View {
     let title: (Option) -> String
 
     var body: some View {
-        let stacked = typeSize >= .accessibility2
+        let stacked = typeSize.isAccessibilitySize
         let layout = stacked ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
         let shape = RoundedRectangle(cornerRadius: stacked ? 24 : 100, style: .continuous)
         layout {
             ForEach(options, id: \.self) { option in
                 let selected = selection == option
                 Button { selection = option } label: {
-                    Text(title(option)).font(.subheadline.bold())
-                        .multilineTextAlignment(.center).minimumScaleFactor(0.75)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                    Text(title(option)).font(.headline)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: 48)
                         .foregroundStyle(selected ? tint : .white)
                         .background(selected ? Color.white : Color.clear, in: Capsule())
                         .contentShape(Capsule())
@@ -68,7 +68,7 @@ struct HeaderSwitch<Option: Hashable>: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(4).background(.white.opacity(0.15), in: shape)
+        .padding(4).background(.black.opacity(0.16), in: shape)
         .overlay(shape.stroke(.white.opacity(0.15), lineWidth: 1))
     }
 }
@@ -84,14 +84,15 @@ struct FloatingTabBar: View {
                 Button {
                     selection = tab
                 } label: {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 4) {
                         if !typeSize.isAccessibilitySize {
-                            Image(systemName: tab.symbol).font(.system(size: 19, weight: .medium))
-                                .frame(height: 21).accessibilityHidden(true)
+                            Image(systemName: tab.symbol).font(.title3.weight(.medium))
+                                .frame(minHeight: 21).accessibilityHidden(true)
                         }
-                        Text(tab.rawValue).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                        Text(tab.rawValue).font(.footnote.weight(.semibold))
+                            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .frame(maxWidth: .infinity, minHeight: 54)
                     .foregroundStyle(active ? tab.tint : HealthStyle.muted)
                     .background(active ? tab.tint.opacity(0.13) : Color.clear, in: Capsule())
                     .contentShape(Capsule())
@@ -132,7 +133,7 @@ struct DashboardPage<Header: View, Content: View>: View {
                     .padding(.bottom, 54)
                     .frame(maxWidth: .infinity)
                     .background { HeaderBackdrop(tab: tab).equatable() }
-                VStack(alignment: .leading, spacing: 16) { content }
+                VStack(alignment: .leading, spacing: 20) { content }
                     .frame(maxWidth: 620, alignment: .leading)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 20)

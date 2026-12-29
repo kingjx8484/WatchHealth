@@ -2,8 +2,7 @@ import HealthKit
 import SwiftUI
 
 struct BodyMetricCard: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .caption2) private var chartHeight: CGFloat = 43
+    @ScaledMetric(relativeTo: .footnote) private var chartHeight: CGFloat = 54
     let metric: HealthMetric
     let snapshot: MetricSnapshot?
     let history: MetricHistory?
@@ -47,48 +46,40 @@ struct BodyMetricCard: View {
     }
 
     var body: some View {
-        HealthCard(inset: 14) {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 6) {
-                    IconBadge(symbol: metric.symbol, color: tint, size: 30)
-                    Text(title).font(.subheadline.bold()).lineLimit(typeSize.isAccessibilitySize ? nil : 2).minimumScaleFactor(0.75)
-                    Spacer(minLength: 0)
-                    if canOpen {
-                        Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(HealthStyle.muted)
-                            .accessibilityHidden(true)
-                    }
-                }
+        HealthCard(inset: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                MetricCardHeading(title: title, symbol: metric.symbol, color: tint, canOpen: canOpen)
                 let parts = sample.map { MetricFormatter.value($0.value) }
-                ReadingLine(value: parts?.main ?? "—", unit: parts?.detail ?? "", unitFont: .caption2)
+                ReadingLine(value: parts?.main ?? "—", unit: parts?.detail ?? "")
                 if identifier == .oxygenSaturation || identifier == .vo2Max {
                     if number != nil { chart.frame(minHeight: chartHeight) }
                     if let historyMessage {
-                        Text(historyMessage).font(.caption2).foregroundStyle(HealthStyle.muted)
+                        Text(historyMessage).font(.footnote).foregroundStyle(HealthStyle.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if identifier == .vo2Max, number != nil {
-                        Text("最新值分段").font(.caption2).foregroundStyle(HealthStyle.muted)
+                        Text("最新值分段").font(.footnote).foregroundStyle(HealthStyle.muted)
                     }
                 } else if let historyMessage {
-                    Text(historyMessage).font(.caption2).foregroundStyle(HealthStyle.muted)
+                    Text(historyMessage).font(.footnote).foregroundStyle(HealthStyle.muted)
                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, minHeight: chartHeight)
                 } else {
                     chart.frame(height: chartHeight)
                     if let summary = history?.weekSummary(for: metric) {
-                        Text(summary).font(.caption2).foregroundStyle(HealthStyle.muted)
+                        Text(summary).font(.footnote).foregroundStyle(HealthStyle.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Text(time).font(.caption2).foregroundStyle(HealthStyle.muted).minimumScaleFactor(0.75)
+                Text(time).font(.footnote).foregroundStyle(HealthStyle.muted)
                 if let sample {
-                    Text(sample.sourceLabel).font(.caption2).foregroundStyle(HealthStyle.muted)
-                        .lineLimit(typeSize.isAccessibilitySize || sample.seriesCount != nil ? nil : 1).truncationMode(.middle)
+                    Text(sample.sourceLabel).font(.footnote).foregroundStyle(HealthStyle.muted)
                 }
                 if let snapshot, canOpen {
                     Text(MetricFormatter.summary(snapshot.today, for: metric))
-                        .font(.caption2).foregroundStyle(HealthStyle.muted).fixedSize(horizontal: false, vertical: true)
+                        .font(.subheadline).foregroundStyle(HealthStyle.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
@@ -119,7 +110,7 @@ struct BodyMetricCard: View {
                     Text(reference).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .font(.caption2).foregroundStyle(HealthStyle.muted)
+            .font(.footnote).foregroundStyle(HealthStyle.muted)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("血氧刻度，85% 至 100%")
             .accessibilityValue(Text(reference ?? ""))

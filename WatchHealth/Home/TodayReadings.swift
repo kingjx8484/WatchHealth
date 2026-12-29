@@ -144,14 +144,19 @@ struct TodayLayout {
     }
 
     static let connectionTitle = "连接健康数据"
-    static let connectionMessage = "读取你允许的记录，用于展示恢复和活动。喝水、慢呼吸可直接使用。"
     static let connectionAction = "选择读取项目"
 
+    let connectionMessage: String
     let showsSummary: Bool
     let sections: [Section]
 
-    init(cards: TodayCards, hasPendingTypes: Bool, baselineDismissed: Bool, syncMessage: String?) {
+    init(cards: TodayCards, hasPendingTypes: Bool, syncMessage: String?,
+         preferences: TodayCardPreferences = TodayCardPreferences()) {
         showsSummary = cards.readings.hasReadableContent
+        let quickRecordsVisible = !preferences.hidden.contains(.quickRecords)
+        let showQuickRecords = cards.quickRecordsUnavailable || quickRecordsVisible
+        let canRecord = quickRecordsVisible && !cards.quickRecordsUnavailable
+        connectionMessage = "读取你允许的记录，用于展示恢复和活动。" + (canRecord ? "喝水、慢呼吸可直接使用。" : "")
         guard showsSummary else {
             let first: Section
             switch cards.access {
@@ -165,16 +170,27 @@ struct TodayLayout {
                     first = hasPendingTypes && !cards.readings.hasReadFailures ? .connection : .accessGuide
                 }
             }
-            sections = [first, .quickRecords]
+            sections = showQuickRecords ? [first, .quickRecords] : [first]
             return
         }
-        var content: [Section] = []
-        if let syncMessage { content.append(.retry(syncMessage)) }
-        content += [.quickRecords, .state]
-        if cards.showsBaseline(dismissed: baselineDismissed) { content.append(.baseline) }
-        content += [.habits, .activity]
-        if hasPendingTypes { content.append(.accessGuide) }
-        content.append(.metrics)
+        var content = preferences.order.compactMap { card -> Section? in
+            let hidden = preferences.hidden.contains(card)
+            switch card {
+            case .quickRecords: return showQuickRecords ? .quickRecords : nil
+            case .state: return hidden ? nil : .state
+            case .baseline: return cards.showsBaseline(dismissed: hidden) ? .baseline : nil
+            case .habits: return hidden ? nil : .habits
+            case .activity: return hidden ? nil : .activity
+            case .metrics: return hidden ? nil : .metrics
+            }
+        }
+        if hasPendingTypes {
+            let index = content.firstIndex(of: .metrics) ?? content.startIndex
+            content.insert(.accessGuide, at: index)
+        } else if cards.readings.hasReadFailures && !cards.refreshing && preferences.hidden.contains(where: { $0 != .quickRecords }) {
+            content.insert(.retry("部分健康记录读取失败，请解锁后下拉重试。"), at: 0)
+        }
+        if let syncMessage { content.insert(.retry(syncMessage), at: 0) }
         sections = content
     }
 }
@@ -183,6 +199,7 @@ struct TodayCards {
     let readings: TodayReadings
     let access: HealthAccess
     let refreshing: Bool
+    let quickRecordsUnavailable: Bool
     let report: RecoveryReport
     let state: DailyState?
     let rings: ActivityRings
@@ -194,6 +211,7 @@ struct TodayCards {
         self.access = access
         self.pendingReadIDs = access == .requested ? pendingReadIDs : []
         self.refreshing = refreshing
+        quickRecordsUnavailable = counts == nil
         let visible = readings.visible(for: day, access: access)
         self.readings = visible
         let dashboard = visible.dashboard ?? Dashboard()

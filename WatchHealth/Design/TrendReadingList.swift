@@ -30,37 +30,37 @@ struct TrendReadingList: View {
 
     var body: some View {
         let selected = readings.selection(selection)
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             if let selected {
-                row(selected).accessibilityElement(children: .combine)
+                row(selected, prominent: true).accessibilityElement(children: .combine)
             }
             if let summary = readings.exerciseSummary {
-                Text(summary).font(.subheadline.weight(.medium))
-                Text("达成情况按当前个人目标回算，不使用系统活动圆环目标。")
-                    .font(.caption).foregroundStyle(HealthStyle.muted)
+                Text(summary).font(.headline)
             }
             if readings.recorded > 0 {
-                Text("轻点图表或选择日期查看读数。缺失日不计入统计，今天仅统计至读取时。")
-                    .font(.caption).foregroundStyle(HealthStyle.muted)
+                Text("点图可选日期。缺日不计，今天截至读取时。")
+                    .font(.footnote).foregroundStyle(HealthStyle.muted)
             } else {
                 Text("未读到记录的日期不计入统计，也不判断达成情况。可在“健康”中检查读取权限。")
-                    .font(.caption).foregroundStyle(HealthStyle.muted)
+                    .font(.footnote).foregroundStyle(HealthStyle.muted)
             }
             DisclosureGroup(readings.exerciseGoal == nil ? "逐日读数" : "锻炼逐日清单") {
                 let visible = readings.rows(matching: filter)
                 VStack(spacing: 0) {
                     if readings.exerciseGoal != nil {
+                        Text("按当前个人目标回算，不使用系统活动圆环目标。")
+                            .font(.footnote).foregroundStyle(HealthStyle.muted).padding(.top, 8)
                         Picker("筛选锻炼日期", selection: $filter) {
                             ForEach(TrendReadings.ExerciseFilter.allCases, id: \.self) { option in
                                 Text(option.rawValue).tag(option)
                             }
                         }.pickerStyle(.menu)
-                        Text("近 \(readings.rows.count) 天中符合筛选的有 \(visible.count) 天。仅筛选清单，今天按读取时的累计分钟判断。")
-                            .font(.caption).foregroundStyle(HealthStyle.muted).padding(.bottom, 8)
+                        Text("仅筛选清单：\(visible.count) / \(readings.rows.count) 天符合条件。")
+                            .font(.footnote).foregroundStyle(HealthStyle.muted).padding(.bottom, 8)
                         if visible.isEmpty {
-                            Text("没有符合筛选条件的日期。").font(.subheadline).padding(.vertical, 8)
+                            Text("没有符合条件的日期。").font(.body).padding(.vertical, 8)
                         } else if let selected, !visible.contains(where: { $0.day == selected.day }) {
-                            Text("图表选中日不在当前筛选结果中。").font(.caption).padding(.bottom, 8)
+                            Text("图表选中日不在筛选结果中。").font(.footnote).padding(.bottom, 8)
                         }
                     }
                     ForEach(visible.reversed()) { item in
@@ -73,7 +73,7 @@ struct TrendReadingList: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .padding(.vertical, 6).contentShape(Rectangle())
+                            .padding(.vertical, 10).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .combine)
@@ -81,20 +81,25 @@ struct TrendReadingList: View {
                     }
                 }
             }
-            .font(.subheadline.weight(.medium))
+            .font(.headline)
         }
         .onChange(of: readings.rows.map(\.day)) { filter = .all }
         .onChange(of: readings.exerciseGoal == nil) { filter = .all }
     }
 
-    private func row(_ item: TrendReadings.Row) -> some View {
+    private func row(_ item: TrendReadings.Row, prominent: Bool = false) -> some View {
         let style = Date.FormatStyle().month().day().weekday(.abbreviated).locale(Locale(identifier: "zh_CN"))
-        return VStack(alignment: .leading, spacing: 4) {
-            Text("\(item.day.formatted(style)) · \(item.valueLabel)").font(.subheadline.bold())
+        return VStack(alignment: .leading, spacing: 8) {
+            if prominent, let reading = item.reading {
+                Text(item.day.formatted(style)).font(.headline)
+                ReadingLine(value: reading.number, unit: reading.detail)
+            } else {
+                Text("\(item.day.formatted(style)) · \(item.valueLabel)").font(.title3.bold())
+            }
             if let detail = item.detail {
-                Text(detail).font(.caption).foregroundStyle(HealthStyle.muted)
+                Text(detail).font(.subheadline).foregroundStyle(HealthStyle.muted)
             }
         }
-        .monospacedDigit().multilineTextAlignment(.leading)
+        .monospacedDigit().multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
     }
 }

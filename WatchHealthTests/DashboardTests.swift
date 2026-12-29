@@ -198,6 +198,25 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(above.achieved)
     }
 
+    func testHabitSummaryDoesNotCountMissingOrInvalidProgressAsUnmet() {
+        let empty = DailyHabits(sleepSeconds: nil, steps: nil, daylight: nil, exercise: nil, breaths: nil)
+        XCTAssertEqual(empty.completionLabel, "暂无可评估项")
+        let partial = DailyHabits(sleepSeconds: nil, steps: 8000, daylight: 0, exercise: nil, breaths: nil)
+        XCTAssertEqual(partial.completionLabel, "可评估 2 项，达成 1 项")
+        let invalid = DailyHabits(sleepSeconds: nil, steps: 500, daylight: .nan, exercise: -1, breaths: nil,
+                                  goals: HabitGoals(steps: 0))
+        XCTAssertEqual(invalid.completionLabel, "暂无可评估项")
+    }
+
+    func testHabitSummaryKeepsRecordedZeroAndCompleteFiveItemCounts() {
+        let recorded = DailyHabits(sleepSeconds: nil, steps: nil, daylight: nil, exercise: nil, breaths: 0)
+        XCTAssertEqual(recorded.completionLabel, "可评估 1 项，达成 0 项")
+        let noneMet = DailyHabits(sleepSeconds: 3600, steps: 0, daylight: 0, exercise: 0, breaths: 0)
+        XCTAssertEqual(noneMet.completionLabel, "0/5 达成")
+        let allMet = DailyHabits(sleepSeconds: 25200, steps: 8000, daylight: 30, exercise: 30, breaths: 1)
+        XCTAssertEqual(allMet.completionLabel, "5/5 达成")
+    }
+
     func testFiveHabitsUseSeparateGoalsAndSkipMissingValues() {
         let all = DailyHabits(sleepSeconds: 25200, steps: 8000, daylight: 30, exercise: 30, breaths: 1)
         XCTAssertEqual(all.completed, 5)

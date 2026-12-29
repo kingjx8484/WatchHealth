@@ -166,6 +166,7 @@ struct HealthAccessPanel: View {
 }
 
 struct PageLinkCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let route: DashboardRoute
     let title: String
     let symbol: String
@@ -175,17 +176,26 @@ struct PageLinkCard: View {
     var body: some View {
         NavigationLink(value: route) {
             HealthCard {
-                HStack(spacing: 12) {
-                    IconBadge(symbol: symbol, color: color, size: 44)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(.headline).foregroundStyle(HealthStyle.ink)
-                        Text(detail).font(.caption).foregroundStyle(HealthStyle.muted)
+                let stacked = typeSize.isAccessibilitySize
+                let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 14))
+                layout {
+                    HStack {
+                        IconBadge(symbol: symbol, color: color, size: 44)
+                        if stacked { Spacer(); chevron }
                     }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(HealthStyle.muted)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(title).font(.title3.bold()).foregroundStyle(HealthStyle.ink)
+                        Text(detail).font(.subheadline).foregroundStyle(HealthStyle.muted)
+                    }
+                    .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                    if !stacked { Spacer(minLength: 0); chevron }
                 }
             }
         }
         .buttonStyle(.plain)
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(HealthStyle.muted).accessibilityHidden(true)
     }
 }

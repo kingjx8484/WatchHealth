@@ -59,32 +59,30 @@ extension AuthorizationState {
 }
 
 struct AuthorizationCard: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var expanded = false
     let state: AuthorizationState
     var onReadStatus: (() -> Void)? = nil
     let onAction: () -> Void
 
     var body: some View {
-        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
         HealthCard {
-            VStack(alignment: .leading, spacing: 12) {
-                layout {
+            VStack(alignment: .leading, spacing: 16) {
+                CardRow {
                     CardHeading(title: "健康权限", symbol: "heart.fill", color: HealthStyle.rose)
-                    if typeSize < .xxLarge { Spacer(minLength: 4) }
+                } trailing: {
                     HStack {
                         if state.isRefreshing { ProgressView().controlSize(.small) }
                         StatusBadge(title: state.status, color: state.connected ? HealthStyle.teal : HealthStyle.muted)
                     }
                 }
-                Text(state.message).font(.subheadline).foregroundStyle(HealthStyle.muted)
+                Text(state.message).font(.body).foregroundStyle(HealthStyle.muted)
                 if state.hasPendingTypes {
                     requestButton
                 } else if state.connected {
                     DisclosureGroup("管理读取权限", isExpanded: $expanded) {
                         management.padding(.top, 8)
                     }
-                    .font(.subheadline.weight(.semibold))
+                    .font(.headline).frame(minHeight: 48)
                 } else if state.access == .requested && state.needsGuide {
                     management
                 } else if state.access == .needsRequest || state.access == .failed {
@@ -98,7 +96,7 @@ struct AuthorizationCard: View {
                             Spacer()
                             Image(systemName: "chevron.right").accessibilityHidden(true)
                         }
-                        .font(.subheadline.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
+                        .font(.headline).fixedSize(horizontal: false, vertical: true).frame(minHeight: 50).contentShape(Rectangle())
                     }
                 }
             }
@@ -107,17 +105,18 @@ struct AuthorizationCard: View {
 
     private var management: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("打开系统“设置” → “隐私与安全性” → “健康”，选择本应用，按需开启读取权限。返回后会重新读取。")
-            Text("只有新增可请求的权限时，系统才会再次显示授权面板。")
+            Text("前往“设置” → “隐私与安全性” → “健康”，选择本应用调整权限。返回后会重新读取。")
+            Text("有新权限可请求时，系统才会再次显示授权面板。")
             requestButton
         }
-        .font(.footnote).foregroundStyle(HealthStyle.muted)
+        .font(.subheadline).foregroundStyle(HealthStyle.muted)
     }
 
     private var requestButton: some View {
         Button(action: onAction) {
             Text(state.requestsAuthorization ? "请求读取授权" : "重新检查读取权限")
-                .font(.subheadline.bold()).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 32)
+                .font(.headline).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
         .tint(AppTab.analysis.start)

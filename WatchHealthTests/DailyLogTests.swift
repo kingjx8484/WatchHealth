@@ -1,8 +1,29 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import WatchHealth
 
 final class DailyLogTests: XCTestCase {
+    func testWaterPresetsUseThreeColumnsThenTwoAtExtraLargeType() {
+        let normal: [DynamicTypeSize] = [.xSmall, .small, .medium, .large]
+        let enlarged: [DynamicTypeSize] = [.xLarge, .xxLarge, .xxxLarge]
+        for size in normal {
+            XCTAssertEqual(DashboardLayout(typeSize: size).waterColumnCount, 3)
+        }
+        for size in enlarged {
+            XCTAssertEqual(DashboardLayout(typeSize: size).waterColumnCount, 2)
+        }
+    }
+
+    func testWaterPresetsAndHabitRingsUseOneColumnAtEveryAccessibilitySize() {
+        let sizes: [DynamicTypeSize] = [.accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5]
+        for size in sizes {
+            let layout = DashboardLayout(typeSize: size)
+            XCTAssertEqual(layout.waterColumnCount, 1)
+            XCTAssertEqual(layout.metricColumns.count, 1)
+        }
+    }
+
     func testLocalCaptionsAndIndependentCountersFromEmptyThroughUndo() {
         var counts = CheckIns()
         XCTAssertEqual(counts.waterCaption, "今日喝水 · 0 杯")

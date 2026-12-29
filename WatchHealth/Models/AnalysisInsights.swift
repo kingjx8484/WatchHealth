@@ -78,10 +78,10 @@ struct AnalysisComparison: Identifiable {
     }
 
     static func noticeRule(for metric: AnalysisMetric, period: TrendPeriod = .week) -> String {
-        var rule = "近 \(period.rawValue) 天（含今天）至少有 \(minimumDays) 天有效记录，今日值与本期中位数均为正，且高出或低于中位数至少 \(thresholdLabel(for: metric)) 时提示。"
+        var rule = "近 \(period.rawValue) 天（含今天）至少 \(minimumDays) 天有效。今日值与本期中位数均为正，较中位数高或低至少 \(thresholdLabel(for: metric)) 时提示。"
         if metric == .sleep { rule += "睡眠仍在记录时不提示。" }
         if metric == .exercise || metric == .daylight || metric == .stress {
-            rule += "零值计入统计，但今日值或中位数为零时不提示。"
+            rule += "零值计入统计，不触发提示。"
         }
         return rule + "仅供个人趋势参考。"
     }

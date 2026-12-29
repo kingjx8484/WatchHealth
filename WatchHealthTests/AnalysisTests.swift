@@ -1,5 +1,6 @@
 import Foundation
 import HealthKit
+import SwiftUI
 import XCTest
 @testable import WatchHealth
 
@@ -137,8 +138,18 @@ final class AnalysisTests: XCTestCase {
                 XCTAssertEqual(completeness.coverage, .days(valid: 0, missing: period.rawValue))
                 XCTAssertEqual(completeness.failedCount, 0)
                 XCTAssertEqual(completeness.pendingCount, 0)
+                XCTAssertNil(completeness.status)
             }
         }
+    }
+
+    func testCompletenessReportsOnlyTheAffectedIndicators() {
+        let failed = AnalysisHistory(at: day(0), calendar: calendar, failed: [.variability])
+        let waiting = AnalysisHistory(at: day(0), calendar: calendar, pending: [.sleep])
+        XCTAssertEqual(trend(AnalysisSelection(), history: failed).completeness?.status,
+                       "有 2 项分析指标读取失败，请下拉重试。")
+        XCTAssertEqual(trend(AnalysisSelection(), history: waiting).completeness?.status,
+                       "有 1 项分析指标待授权。")
     }
 
     func testCompletenessUsesSelectedWindowRealZeroAndGapsWithoutFillingMedian() throws {
@@ -218,6 +229,44 @@ final class AnalysisTests: XCTestCase {
         selection.metric = .variability
         let source = try XCTUnwrap(trend(selection, history: history).completeness)
         XCTAssertEqual(source.coverage, .days(valid: 4, missing: 3))
+    }
+
+    func testAnalysisGridUsesTwoColumnsThroughDefaultTypeSize() {
+        let sizes: [DynamicTypeSize] = [.xSmall, .small, .medium, .large]
+        for size in sizes {
+            let layout = DashboardLayout(typeSize: size)
+            XCTAssertEqual(layout.metricColumnCount, 2)
+            XCTAssertEqual(layout.metricColumns.count, 2)
+            XCTAssertFalse(layout.stacked)
+        }
+    }
+
+    func testAnalysisGridStacksFromExtraLargeThroughLargestAccessibilitySize() {
+        let sizes: [DynamicTypeSize] = [.xLarge, .xxLarge, .xxxLarge, .accessibility1, .accessibility2,
+                                        .accessibility3, .accessibility4, .accessibility5]
+        for size in sizes {
+            let layout = DashboardLayout(typeSize: size)
+            XCTAssertEqual(layout.metricColumnCount, 1)
+            XCTAssertEqual(layout.metricColumns.count, 1)
+            XCTAssertTrue(layout.stacked)
+        }
+    }
+
+    func testMetricGridUsesFlexibleTracksRatherThanAddingAdaptiveColumns() throws {
+        let cases: [(DynamicTypeSize, Int, Int)] = [
+            (.large, 2, 3), (.xLarge, 1, 2), (.xxxLarge, 1, 2), (.accessibility1, 1, 1), (.accessibility5, 1, 1)
+        ]
+        for (size, metrics, presets) in cases {
+            let layout = DashboardLayout(typeSize: size)
+            let columns = layout.metricColumns
+            XCTAssertEqual(columns.count, metrics)
+            XCTAssertEqual(layout.waterColumnCount, presets)
+            for column in columns {
+                guard case .flexible = column.size else { return XCTFail("指标卡不能按屏宽自动增列或使用固定宽度") }
+                XCTAssertGreaterThanOrEqual(try XCTUnwrap(column.spacing), 14)
+                XCTAssertEqual(column.alignment, Alignment.topLeading)
+            }
+        }
     }
 
     func testGridAndMenuShareSelectionAndGridCollapsesEvenWhenReselecting() {

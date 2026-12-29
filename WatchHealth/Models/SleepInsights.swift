@@ -251,6 +251,12 @@ struct SleepStages: Sendable {
         return width * (CGFloat(index) / CGFloat(ticks.count - 1))
     }
 
+    func tickLabelIndices(width: CGFloat, labelWidth: CGFloat) -> [Int] {
+        guard let spacing = tickOffset(1, width: width), labelWidth.isFinite, labelWidth > 0 else { return [] }
+        if ticks.count > 2, spacing < labelWidth * 1.5 + 6 { return [0, ticks.count - 1] }
+        return Array(ticks.indices)
+    }
+
     init?(newestFirst summaries: [SleepSummary]) {
         guard let current = summaries.first, current.recordedSleepDuration != nil,
               let onset = current.segments.first(where: { $0.stage != .awake })?.start,
@@ -359,7 +365,8 @@ struct SleepDebtSummary {
         let prefix = year == calendar.component(.year, from: today) ? "" : "\(year)年"
         let date = "\(prefix)\(calendar.component(.month, from: day))月\(calendar.component(.day, from: day))日"
         coverage = "截至\(date) · 近 \(SleepDebt.windowNights) 晚有 \(debt?.recordedNights ?? 0) 晚记录"
-        estimateTitle = calendar.isDate(day, inSameDayAs: today) ? "今晚建议" : "按当前目标回算"
+        let isToday = calendar.isDate(day, inSameDayAs: today)
+        estimateTitle = isToday ? "估算时长" : "按当前目标回算"
         completion = debt?.completion
         guard let debt else {
             missing = "—"
@@ -372,6 +379,11 @@ struct SleepDebtSummary {
         excluded = unrecorded > 0 ? "其余 \(unrecorded) 晚未计入" : nil
         let underMinute = debt.hasDeficit && debt.deficitSeconds < 60
         missing = debt.missingLabel
+        if isToday && debt.recordedNights < BedtimeSuggestion.minimumNights {
+            estimate = nil
+            message = "待补时长只累计有记录夜晚的不足部分。"
+            return
+        }
         estimate = MetricFormatter.duration(Double(debt.suggestedMinutes) * 60)
         if !debt.hasDeficit {
             message = "有记录的夜晚均达到目标。"

@@ -37,7 +37,7 @@ struct ExportView: View {
                         Text(format.rawValue).tag(format)
                     }
                 }
-                .pickerStyle(.segmented)
+                .modifier(AdaptivePickerLayout())
             }
             .disabled(job != nil)
 

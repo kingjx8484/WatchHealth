@@ -77,7 +77,7 @@ private struct RecoveryComplicationView: View {
         case .accessoryInline:
             Text(typeSize >= .xLarge ? entry.compactInlineText : entry.inlineText)
                 .foregroundStyle(color).widgetAccentable(entry.score != nil)
-                .lineLimit(1).truncationMode(entry.score == nil ? .tail : .head)
+                .lineLimit(1).minimumScaleFactor(0.7).truncationMode(entry.score == nil ? .tail : .head)
                 .accessibilityLabel(Text(entry.complicationLabel))
         default:
             Text(entry.scoreText)
@@ -96,10 +96,10 @@ private struct RecoveryComplicationView: View {
         } else {
             ViewThatFits {
                 VStack(spacing: 0) {
-                    Text(entry.zone?.rawValue ?? "恢复").font(.caption2)
-                    Text(entry.compactText).font(.caption).monospacedDigit()
+                    Text(entry.zone?.rawValue ?? "恢复").font(.caption)
+                    Text(entry.compactText).font(.headline).monospacedDigit()
                 }.fixedSize()
-                Text(entry.compactText).font(.caption2.bold()).lineLimit(1).minimumScaleFactor(0.55)
+                Text(entry.compactText).font(.headline).monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
             }
             .foregroundStyle(color).widgetAccentable(entry.score != nil)
         }
@@ -128,7 +128,7 @@ private struct RecoveryComplicationView: View {
             }.fixedSize()
             compactReading.minimumScaleFactor(0.55)
         }
-        .font(.caption2).monospacedDigit().lineLimit(1)
+        .font(.caption).monospacedDigit().lineLimit(1)
     }
 
     private var compactReading: some View {

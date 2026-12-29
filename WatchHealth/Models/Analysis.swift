@@ -6,7 +6,14 @@ struct AnalysisSelection: Equatable, Sendable {
         didSet { if oldValue != period { dismissedNoticeDay = nil } }
     }
     var metric = AnalysisMetric.stress {
-        didSet { if oldValue != metric { dismissedNoticeDay = nil } }
+        didSet {
+            guard oldValue != metric else { return }
+            dismissedNoticeDay = nil
+            if comparisonMetric == metric { comparisonMetric = oldValue }
+        }
+    }
+    var comparisonMetric: AnalysisMetric? {
+        didSet { if comparisonMetric == metric { comparisonMetric = nil } }
     }
     var dismissedNoticeDay: Date?
     var gridExpanded = false
@@ -107,15 +114,22 @@ struct AnalysisCompleteness {
         }
     }
 
-    var status: String {
-        "全部 \(AnalysisMetric.allCases.count) 项分析指标：读取失败 \(failedCount) 项，待授权 \(pendingCount) 项。"
+    var status: String? {
+        guard failedCount > 0 || pendingCount > 0 else { return nil }
+        if failedCount == 0 { return "有 \(pendingCount) 项分析指标待授权。" }
+        if pendingCount == 0 { return "有 \(failedCount) 项分析指标读取失败，请下拉重试。" }
+        return "全部 \(AnalysisMetric.allCases.count) 项分析指标：读取失败 \(failedCount) 项，待授权 \(pendingCount) 项。"
     }
 }
 
 struct AnalysisGridReading {
     let value: String
     let unit: String
-    var accessibilityValue: String { unit.isEmpty ? value : "本期中位数 \(value) \(unit)" }
+    let note: String?
+    var accessibilityValue: String {
+        guard !unit.isEmpty else { return value }
+        return "本期中位数 \(value) \(unit)" + (note.map { "，\($0)" } ?? "")
+    }
 
     init(metric: AnalysisMetric, period: TrendPeriod, history: AnalysisHistory?, access: HealthAccess) {
         switch access {
@@ -129,11 +143,14 @@ struct AnalysisGridReading {
                     value = "待授权"
                 } else if history.failed.contains(metric) {
                     value = "读取失败"
-                } else if let median = history.series(metric, in: period).median {
-                    value = MetricFormatter.trendNumber(median)
-                    unit = metric.unit
-                    return
                 } else {
+                    let series = history.series(metric, in: period)
+                    if let median = series.median {
+                        value = MetricFormatter.trendNumber(median)
+                        unit = metric.unit
+                        note = series.provisionalNote
+                        return
+                    }
                     value = metric == .stress ? "记录不足" : "无记录"
                 }
             } else {
@@ -141,12 +158,14 @@ struct AnalysisGridReading {
             }
         }
         unit = ""
+        note = nil
     }
 }
 
 struct AnalysisTrend {
     let metric: AnalysisMetric
     let visibleHistory: AnalysisHistory?
+    let overlay: AnalysisOverlay?
     let days: [Date]
     let series: AnalysisSeries
     let completeness: AnalysisCompleteness?
@@ -160,6 +179,10 @@ struct AnalysisTrend {
     let showsEmptyExerciseList: Bool
 
     var recordedLabel: String? { series.points.isEmpty ? nil : "已记录 \(series.points.count) 天" }
+    var noticeSummary: String? {
+        guard let notice else { return nil }
+        return "今日\(notice.differenceLabel)，已达阈值（\(notice.thresholdLabel)）。"
+    }
 
     func readings(goals: DailyGoals) -> TrendReadings {
         TrendReadings(days: days, points: series.points, unit: metric.unit,
@@ -172,6 +195,8 @@ struct AnalysisTrend {
          at now: Date, calendar: Calendar) {
         let visible = access == .requested && history?.isCurrent(at: now, calendar: calendar) == true ? history : nil
         visibleHistory = visible
+        let comparison = visible.flatMap { AnalysisOverlay(selection: selection, history: $0) }
+        overlay = comparison
         let metric = selection.metric
         self.metric = metric
         let period = selection.period
@@ -188,7 +213,8 @@ struct AnalysisTrend {
         noticeRule = AnalysisComparison.noticeRule(for: metric, period: period)
         let pending = visible?.pending.contains(metric) == true
         let failed = visible?.failed.contains(metric) == true
-        showsAccessGuide = needsAccessGuide || pending || (!failed && visible?.hasRecords(in: period) == false)
+        showsAccessGuide = needsAccessGuide || pending || comparison?.secondary.pending == true
+            || (!failed && visible?.hasRecords(in: period) == false)
         showsEmptyExerciseList = metric == .exercise && !pending && visible?.failed.contains(metric) == false
             && !window.isEmpty && selected.points.isEmpty
         rangeLabel = series.range.map { range in
@@ -224,8 +250,9 @@ struct AnalysisSeries: Sendable {
     let median: Double?
     let range: ClosedRange<Double>?
     let verticalDomain: ClosedRange<Double>
+    let provisionalNote: String?
 
-    init(metric: AnalysisMetric, days: [Date], values: [Date: Double]) {
+    init(metric: AnalysisMetric, days: [Date], values: [Date: Double], ongoingSleepDays: Set<Date> = []) {
         if days.count > 4 {
             let last = days.count - 1
             axisDays = [days[0], days[(last + 1) / 3], days[last - (last + 1) / 3], days[last]]
@@ -244,6 +271,8 @@ struct AnalysisSeries: Sendable {
             records.append(MetricTrend.Point(day: day, value: value, minimum: nil, maximum: nil, series: series))
         }
         points = records
+        let provisional = metric == .sleep && records.contains { ongoingSleepDays.contains($0.day) }
+        provisionalNote = provisional ? "含仍在记录的睡眠，时长暂计" : nil
         let numbers = records.map(\.value)
         median = DashboardMath.median(numbers)
         guard let low = numbers.min(), let high = numbers.max() else {
@@ -345,7 +374,11 @@ struct AnalysisHistory: Sendable {
         Array(days.suffix(period.rawValue))
     }
 
-    func series(_ metric: AnalysisMetric, in period: TrendPeriod) -> AnalysisSeries {
-        AnalysisSeries(metric: metric, days: dates(in: period), values: values[metric] ?? [:])
+    func series(_ metric: AnalysisMetric, in period: TrendPeriod, excludingOngoingSleep: Bool = false) -> AnalysisSeries {
+        var readings = values[metric] ?? [:]
+        if excludingOngoingSleep && metric == .sleep {
+            for day in ongoingSleepDays { readings.removeValue(forKey: day) }
+        }
+        return AnalysisSeries(metric: metric, days: dates(in: period), values: readings, ongoingSleepDays: ongoingSleepDays)
     }
 }

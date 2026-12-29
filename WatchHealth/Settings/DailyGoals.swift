@@ -88,9 +88,13 @@ struct GoalChange {
 final class GoalPreferences {
     private let defaults: UserDefaults
     private(set) var values = DailyGoals()
+    var wake: WakeGoal {
+        didSet { defaults.set(wake.minutes, forKey: WakeGoal.key) }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.wake = WakeGoal(minutes: defaults.object(forKey: WakeGoal.key) as? Int)
         for goal in GoalSetting.allCases {
             values[goal] = defaults.integer(forKey: goal.configuration.key)
         }

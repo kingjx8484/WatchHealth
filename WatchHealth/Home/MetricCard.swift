@@ -1,38 +1,50 @@
 import SwiftUI
 
+struct MetricCardHeading: View {
+    let title: String
+    let symbol: String
+    let color: Color
+    let canOpen: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                IconBadge(symbol: symbol, color: color, size: 38)
+                Spacer(minLength: 0)
+                if canOpen {
+                    Image(systemName: "chevron.right").font(.footnote.bold())
+                        .foregroundStyle(HealthStyle.muted).accessibilityHidden(true)
+                }
+            }
+            Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct MetricCard: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
     let metric: HealthMetric
     let snapshot: MetricSnapshot?
     let needsAccess: Bool
     var placeholder = "正在读取…"
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                IconBadge(symbol: metric.symbol, color: tint, size: 30)
-                Text(metric.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    .minimumScaleFactor(0.8)
-                if !needsAccess {
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                }
-            }
+        HealthCard(inset: 16) {
+            content.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            MetricCardHeading(title: metric.title, symbol: metric.symbol, color: tint, canOpen: !needsAccess)
             if let snapshot {
                 switch snapshot.latest {
                 case .value(let sample):
                     let parts = MetricFormatter.value(sample.value)
                     reading(parts.main, detail: parts.detail, time: MetricFormatter.sampleTime(sample.endDate))
                     Text(sample.sourceLabel)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(typeSize.isAccessibilitySize || sample.seriesCount != nil ? nil : 1)
-                        .truncationMode(.middle)
+                        .font(.footnote).foregroundStyle(HealthStyle.muted)
                 case .empty:
                     reading("—", time: "暂无可读记录")
                 case .failed:
@@ -44,22 +56,17 @@ struct MetricCard: View {
             if let snapshot {
                 Divider()
                 Text(MetricFormatter.summary(snapshot.today, for: metric))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.subheadline)
+                    .foregroundStyle(HealthStyle.muted)
                     .monospacedDigit()
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(HealthStyle.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(color: .black.opacity(0.04), radius: 10, y: 4)
-        .accessibilityElement(children: .combine)
     }
 
     private func reading(_ main: String, detail: String = "", time: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ReadingLine(value: main, unit: detail, font: .title2.bold())
-            Text(time).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            ReadingLine(value: main, unit: detail)
+            Text(time).font(.footnote).foregroundStyle(HealthStyle.muted)
         }
         .monospacedDigit()
     }

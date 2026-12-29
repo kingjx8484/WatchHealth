@@ -101,35 +101,233 @@ final class TodayCardsTests: XCTestCase {
         var data = populated()
         data.dashboard?.recovery = RecoveryReport()
         let view = cards(data)
-        let normal = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: false, syncMessage: nil)
+        let normal = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil)
         XCTAssertTrue(normal.showsSummary)
         XCTAssertEqual(normal.sections, [.quickRecords, .state, .baseline, .habits, .activity, .metrics])
-        let failed = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: false, syncMessage: "下拉重试")
+        let failed = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: "下拉重试")
         XCTAssertEqual(failed.sections, [.retry("下拉重试")] + normal.sections)
-        let dismissed = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: true, syncMessage: nil)
+        let dismissed = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil,
+                                    preferences: TodayCardPreferences(hidden: [.baseline]))
         XCTAssertEqual(dismissed.sections, [.quickRecords, .state, .habits, .activity, .metrics])
+    }
+
+    func testTodayCardMovesRespectBothEndsAndUpdateTheRenderedOrder() {
+        var preferences = TodayCardPreferences()
+        preferences.move(.quickRecords, up: true)
+        preferences.move(.metrics, up: false)
+        XCTAssertEqual(preferences.order, [.quickRecords, .state, .baseline, .habits, .activity, .metrics])
+        preferences.move(.state, up: true)
+        preferences.move(.activity, up: false)
+        let layout = TodayLayout(cards: cards(populated()), hasPendingTypes: false, syncMessage: nil, preferences: preferences)
+        XCTAssertEqual(layout.sections, [.state, .quickRecords, .habits, .metrics, .activity])
+    }
+
+    func testShowingHiddenTodayCardRestoresItsPositionButNotACompletedBaseline() {
+        var preferences = TodayCardPreferences(order: [.activity, .metrics, .baseline])
+        preferences.setVisible(false, for: .metrics)
+        let view = cards(populated())
+        let hidden = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil, preferences: preferences)
+        XCTAssertEqual(hidden.sections, [.activity, .quickRecords, .state, .habits])
+        preferences.setVisible(true, for: .metrics)
+        let shown = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil, preferences: preferences)
+        XCTAssertEqual(shown.sections, [.activity, .metrics, .quickRecords, .state, .habits])
+    }
+
+    func testEveryVisibilityCombinationPreservesCustomOrderWhileBaselineIsBuilding() {
+        var data = populated()
+        data.dashboard?.recovery = RecoveryReport()
+        let view = cards(data)
+        let pairs: [(TodayCard, TodayLayout.Section)] = [
+            (.activity, .activity), (.habits, .habits), (.baseline, .baseline),
+            (.metrics, .metrics), (.quickRecords, .quickRecords), (.state, .state)
+        ]
+        let order = pairs.map { $0.0 }
+        var preferences = TodayCardPreferences(order: order)
+        for mask in 0..<(1 << pairs.count) {
+            var expected: [TodayLayout.Section] = []
+            for (index, pair) in pairs.enumerated() {
+                let visible = (mask & (1 << index)) != 0
+                preferences.setVisible(visible, for: pair.0)
+                if visible { expected.append(pair.1) }
+            }
+            let layout = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil, preferences: preferences)
+            XCTAssertEqual(layout.sections, expected, "显示组合：\(mask)")
+            XCTAssertEqual(preferences.order, order)
+            XCTAssertTrue(layout.showsSummary)
+        }
+    }
+
+    func testMovingHiddenMetricsPersistsAndRestoresTheAccessGuideAtTheNewPosition() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var preferences = TodayCardPreferences(order: [.habits, .metrics, .activity], hidden: [.metrics, .state])
+        preferences.move(.metrics, up: false)
+        preferences.save(to: defaults)
+        var restored = TodayCardPreferences.load(from: defaults)
+        XCTAssertEqual(restored.order, [.habits, .activity, .metrics, .quickRecords, .state, .baseline])
+        let view = cards(populated())
+        let hidden = TodayLayout(cards: view, hasPendingTypes: true, syncMessage: nil, preferences: restored)
+        XCTAssertEqual(hidden.sections, [.accessGuide, .habits, .activity, .quickRecords])
+        restored.setVisible(true, for: .metrics)
+        restored.setVisible(true, for: .metrics)
+        XCTAssertEqual(restored.hidden, [.state])
+        let shown = TodayLayout(cards: view, hasPendingTypes: true, syncMessage: nil, preferences: restored)
+        XCTAssertEqual(shown.sections, [.habits, .activity, .accessGuide, .metrics, .quickRecords])
+    }
+
+    func testRestoreTodayCardsResetsOrderAndShowsDismissedBaselineWhileBuilding() {
+        var preferences = TodayCardPreferences(order: [.metrics, .activity], hidden: Set(TodayCard.allCases))
+        var data = populated()
+        data.dashboard?.recovery = RecoveryReport()
+        let view = cards(data)
+        let hidden = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil, preferences: preferences)
+        XCTAssertTrue(hidden.showsSummary)
+        XCTAssertTrue(hidden.sections.isEmpty)
+        preferences.restoreDefaults()
+        let restored = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil, preferences: preferences)
+        XCTAssertEqual(restored.sections, [.quickRecords, .state, .baseline, .habits, .activity, .metrics])
+    }
+
+    func testTodayCardStoragePreservesLegacyDismissalUntilExplicitRestore() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(TodayCardPreferences.load(from: defaults), TodayCardPreferences())
+        defaults.set(true, forKey: "WatchHealth.baselineDismissed")
+        var preferences = TodayCardPreferences.load(from: defaults)
+        XCTAssertEqual(preferences, TodayCardPreferences(hidden: [.baseline]))
+        preferences.move(.state, up: true)
+        preferences.setVisible(false, for: .activity)
+        preferences.save(to: defaults)
+        XCTAssertEqual(TodayCardPreferences.load(from: defaults), preferences)
+        preferences.restoreDefaults()
+        preferences.save(to: defaults)
+        XCTAssertEqual(TodayCardPreferences.load(from: defaults), TodayCardPreferences())
+    }
+
+    func testStoredTodayCardsDropUnknownAndDuplicateIDsAndAppendMissingCards() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["order": ["activity", "connection", "activity", "obsolete", "habits"],
+                      "hidden": ["accessGuide", "retry", "loading", "metrics", "metrics"]], forKey: "WatchHealth.todayCards")
+        let preferences = TodayCardPreferences.load(from: defaults)
+        XCTAssertEqual(preferences.order, [.activity, .habits, .quickRecords, .state, .baseline, .metrics])
+        XCTAssertEqual(preferences.hidden, [.metrics])
+        let layout = TodayLayout(cards: cards(populated()), hasPendingTypes: true, syncMessage: "下拉重试", preferences: preferences)
+        XCTAssertEqual(layout.sections, [.retry("下拉重试"), .accessGuide, .activity, .habits, .quickRecords, .state])
+    }
+
+    func testIncompleteCardStorageFallsBackToLegacyDismissalButExplicitEmptyListsOverrideIt() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "WatchHealth.baselineDismissed")
+        let incomplete: [[String: Any]] = [
+            ["order": ["metrics"]], ["hidden": ["activity"]], ["order": ["state"], "hidden": [1]]
+        ]
+        for stored in incomplete {
+            defaults.set(stored, forKey: "WatchHealth.todayCards")
+            XCTAssertEqual(TodayCardPreferences.load(from: defaults), TodayCardPreferences(hidden: [.baseline]))
+        }
+        let empty: [String: [String]] = ["order": [], "hidden": []]
+        defaults.set(empty, forKey: "WatchHealth.todayCards")
+        XCTAssertEqual(TodayCardPreferences.load(from: defaults), TodayCardPreferences())
+    }
+
+    func testHidingAllTodayCardsCannotRemoveFirstRequestLoadingOrFailureGuidance() {
+        let preferences = TodayCardPreferences(hidden: Set(TodayCard.allCases))
+        func sections(_ access: HealthAccess, pending: Bool = false) -> [TodayLayout.Section] {
+            let view = cards(readings(), access: access)
+            let layout = TodayLayout(cards: view, hasPendingTypes: pending, syncMessage: "旧同步提示", preferences: preferences)
+            XCTAssertFalse(layout.showsSummary)
+            return layout.sections
+        }
+        XCTAssertEqual(sections(.checking), [.loading("正在检查读取权限…")])
+        XCTAssertEqual(sections(.needsRequest), [.connection])
+        XCTAssertEqual(sections(.requested, pending: true), [.connection])
+        for access in [HealthAccess.failed, .unavailable, .requested] {
+            XCTAssertEqual(sections(access), [.accessGuide])
+        }
+    }
+
+    func testPendingAccessAndSyncRetryStayAheadOfMovedOrHiddenMetrics() {
+        var preferences = TodayCardPreferences(order: [.metrics])
+        let view = cards(populated())
+        let moved = TodayLayout(cards: view, hasPendingTypes: true, syncMessage: "下拉重试", preferences: preferences)
+        XCTAssertEqual(moved.sections, [.retry("下拉重试"), .accessGuide, .metrics, .quickRecords, .state, .habits, .activity])
+        for card in TodayCard.allCases { preferences.setVisible(false, for: card) }
+        let hidden = TodayLayout(cards: view, hasPendingTypes: true, syncMessage: "下拉重试", preferences: preferences)
+        XCTAssertTrue(hidden.showsSummary)
+        XCTAssertEqual(hidden.sections, [.retry("下拉重试"), .accessGuide])
+    }
+
+    func testHiddenCardsCannotMaskPartialReadFailureOrDuplicatePendingGuide() {
+        var data = populated()
+        data.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = MetricSnapshot(latest: .empty, today: .failed)
+        let preferences = TodayCardPreferences(hidden: Set(TodayCard.allCases))
+        let failed = TodayLayout(cards: cards(data), hasPendingTypes: false, syncMessage: nil, preferences: preferences)
+        XCTAssertEqual(failed.sections, [.retry("部分健康记录读取失败，请解锁后下拉重试。")])
+        let pending = TodayLayout(cards: cards(data), hasPendingTypes: true, syncMessage: nil, preferences: preferences)
+        XCTAssertEqual(pending.sections, [.accessGuide])
+    }
+
+    func testHiddenHealthCardRetryWaitsForRefreshWithoutSuppressingSyncFailure() {
+        var data = populated()
+        data.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = MetricSnapshot(latest: .empty, today: .failed)
+        let hidden = TodayCardPreferences(hidden: [.metrics])
+        let syncing = TodayLayout(cards: cards(data, refreshing: true), hasPendingTypes: false,
+                                  syncMessage: "同步失败", preferences: hidden)
+        let finished = TodayLayout(cards: cards(data), hasPendingTypes: false, syncMessage: "同步失败", preferences: hidden)
+        XCTAssertEqual(syncing.sections, [.retry("同步失败"), .quickRecords, .state, .habits, .activity])
+        XCTAssertEqual(finished.sections, [.retry("同步失败"), .retry("部分健康记录读取失败，请解锁后下拉重试。"),
+                                           .quickRecords, .state, .habits, .activity])
+        let onlyLocal = TodayLayout(cards: cards(data), hasPendingTypes: false, syncMessage: nil,
+                                    preferences: TodayCardPreferences(hidden: [.quickRecords]))
+        XCTAssertEqual(onlyLocal.sections, [.state, .habits, .activity, .metrics])
+    }
+
+    func testUnavailableLocalLogKeepsRetryInPlaceOfHiddenQuickRecords() {
+        let preferences = TodayCardPreferences(hidden: Set(TodayCard.allCases))
+        for access in [HealthAccess.needsRequest, .requested] {
+            let view = TodayCards(readings: populated(), day: day, access: access, refreshing: false, counts: nil)
+            let layout = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil, preferences: preferences)
+            XCTAssertEqual(layout.sections, access == .requested ? [.quickRecords] : [.connection, .quickRecords])
+        }
+    }
+
+    func testConnectionOnlyOffersQuickRecordsWhenVisibleAndAvailable() {
+        let hidden = TodayCardPreferences(hidden: [.quickRecords])
+        let unavailable = TodayCards(readings: readings(), day: day, access: .needsRequest, refreshing: false, counts: nil)
+        let failed = TodayLayout(cards: unavailable, hasPendingTypes: false, syncMessage: nil)
+        let suppressed = TodayLayout(cards: cards(readings(), access: .needsRequest), hasPendingTypes: false,
+                                     syncMessage: nil, preferences: hidden)
+        XCTAssertEqual(failed.sections, [.connection, .quickRecords])
+        XCTAssertEqual(suppressed.sections, [.connection])
+        XCTAssertEqual(failed.connectionMessage, "读取你允许的记录，用于展示恢复和活动。")
+        XCTAssertEqual(suppressed.connectionMessage, failed.connectionMessage)
     }
 
     func testFirstRequestHasOneConnectionCardBeforeLocalActions() {
         for access in [HealthAccess.needsRequest, .requested] {
             let view = cards(readings(), access: access, counts: CheckIns(cups: 1, breaths: 2))
-            let layout = TodayLayout(cards: view, hasPendingTypes: access == .requested,
-                                     baselineDismissed: false, syncMessage: "旧同步提示")
+            let layout = TodayLayout(cards: view, hasPendingTypes: access == .requested, syncMessage: "旧同步提示")
             XCTAssertFalse(layout.showsSummary)
             XCTAssertEqual(layout.sections, [.connection, .quickRecords])
+            XCTAssertEqual(layout.connectionMessage, "读取你允许的记录，用于展示恢复和活动。喝水、慢呼吸可直接使用。")
         }
         XCTAssertEqual(TodayLayout.connectionTitle, "连接健康数据")
-        XCTAssertEqual(TodayLayout.connectionMessage, "读取你允许的记录，用于展示恢复和活动。喝水、慢呼吸可直接使用。")
         XCTAssertEqual(TodayLayout.connectionAction, "选择读取项目")
     }
 
     func testCheckingAndWaitingForDashboardHaveOneLoadingPromptAndNoOldSummary() {
         let checking = TodayLayout(cards: cards(populated(), access: .checking, refreshing: true),
-                                   hasPendingTypes: false, baselineDismissed: false, syncMessage: nil)
+                                   hasPendingTypes: false, syncMessage: nil)
         XCTAssertFalse(checking.showsSummary)
         XCTAssertEqual(checking.sections, [.loading("正在检查读取权限…"), .quickRecords])
         for view in [cards(readings(nil)), cards(readings(), refreshing: true)] {
-            let loading = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: false, syncMessage: nil)
+            let loading = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil)
             XCTAssertEqual(loading.sections, [.loading("正在读取健康记录…"), .quickRecords])
         }
     }
@@ -137,7 +335,7 @@ final class TodayCardsTests: XCTestCase {
     func testUnavailableDeviceHasNoRequestAndEmptyReadDoesNotImplyDenial() {
         for access in [HealthAccess.unavailable, .requested, .failed] {
             let view = cards(readings(), access: access)
-            let layout = TodayLayout(cards: view, hasPendingTypes: false, baselineDismissed: false, syncMessage: nil)
+            let layout = TodayLayout(cards: view, hasPendingTypes: false, syncMessage: nil)
             XCTAssertFalse(layout.showsSummary)
             XCTAssertEqual(layout.sections, [.accessGuide, .quickRecords])
             let state = AuthorizationState(access: access, readings: view.readings, isRefreshing: false, hasPendingTypes: false)
@@ -153,7 +351,8 @@ final class TodayCardsTests: XCTestCase {
         var data = readings(nil)
         data.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = quantity(0, .steps)
         let view = cards(data, refreshing: true)
-        let layout = TodayLayout(cards: view, hasPendingTypes: true, baselineDismissed: true, syncMessage: nil)
+        let layout = TodayLayout(cards: view, hasPendingTypes: true, syncMessage: nil,
+                                 preferences: TodayCardPreferences(hidden: [.baseline]))
         XCTAssertTrue(layout.showsSummary)
         XCTAssertEqual(view.habits.steps.value, 0)
         XCTAssertEqual(layout.sections, [.quickRecords, .state, .habits, .activity, .accessGuide, .metrics])
@@ -164,7 +363,7 @@ final class TodayCardsTests: XCTestCase {
         for report in [Dashboard(recovery: dashboard.recovery), Dashboard(activity: ActivityReadings(hours: 0)),
                        Dashboard(history: dashboard.history)] {
             let layout = TodayLayout(cards: cards(readings(report), refreshing: true), hasPendingTypes: true,
-                                     baselineDismissed: false, syncMessage: nil)
+                                     syncMessage: nil)
             XCTAssertTrue(layout.showsSummary)
             XCTAssertEqual(layout.sections.first, .quickRecords)
             XCTAssertFalse(layout.sections.contains(.connection))
@@ -403,7 +602,7 @@ final class TodayCardsTests: XCTestCase {
         XCTAssertTrue(state.message.contains("待授权"))
         XCTAssertTrue(state.message.contains("重试"))
         XCTAssertTrue(state.requestsAuthorization)
-        let layout = TodayLayout(cards: cards(data), hasPendingTypes: true, baselineDismissed: false, syncMessage: nil)
+        let layout = TodayLayout(cards: cards(data), hasPendingTypes: true, syncMessage: nil)
         XCTAssertEqual(layout.sections, [.accessGuide, .quickRecords])
     }
 

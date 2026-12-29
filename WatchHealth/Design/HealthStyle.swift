@@ -27,11 +27,59 @@ enum HealthStyle {
     }
 }
 
+struct DashboardLayout {
+    let typeSize: DynamicTypeSize
+    var stacked: Bool { typeSize >= .xLarge }
+    var metricColumnCount: Int { stacked ? 1 : 2 }
+    var waterColumnCount: Int { typeSize.isAccessibilitySize ? 1 : (stacked ? 2 : 3) }
+    var metricColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .topLeading), count: metricColumnCount)
+    }
+}
+
+struct AdaptivePickerLayout: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if DashboardLayout(typeSize: typeSize).stacked {
+            content.pickerStyle(.inline)
+        } else {
+            content.pickerStyle(.segmented)
+        }
+    }
+}
+
+struct CardRow<Leading: View, Trailing: View>: View {
+    private let leading: Leading
+    private let trailing: Trailing
+
+    init(@ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing) {
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                leading.fixedSize()
+                Spacer(minLength: 0)
+                trailing.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                leading
+                trailing
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct HealthCard<Content: View>: View {
     let inset: CGFloat
     private let content: Content
 
-    init(inset: CGFloat = 19, @ViewBuilder content: () -> Content) {
+    init(inset: CGFloat = 22, @ViewBuilder content: () -> Content) {
         self.inset = inset
         self.content = content()
     }
@@ -64,11 +112,12 @@ struct CardHeading: View {
     let title: String
     let symbol: String
     let color: Color
+    var font: Font = .title3.bold()
 
     var body: some View {
         HStack(spacing: 10) {
             IconBadge(symbol: symbol, color: color)
-            Text(title).font(.headline.bold()).foregroundStyle(HealthStyle.ink)
+            Text(title).font(font).foregroundStyle(HealthStyle.ink).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -76,8 +125,8 @@ struct CardHeading: View {
 struct ReadingLine: View {
     let value: String
     let unit: String
-    var font: Font = .system(.title, design: .rounded, weight: .bold)
-    var unitFont: Font = .caption
+    var font: Font = .system(.largeTitle, design: .rounded, weight: .bold)
+    var unitFont: Font = .subheadline.weight(.medium)
     var unitColor: Color = HealthStyle.muted
 
     var body: some View {
@@ -89,19 +138,20 @@ struct ReadingLine: View {
     }
 
     @ViewBuilder private var labels: some View {
-        Text(value).font(font).minimumScaleFactor(0.55).fixedSize(horizontal: false, vertical: true)
-        if !unit.isEmpty { Text(unit).font(unitFont).foregroundStyle(unitColor) }
+        Text(value).font(font).fixedSize(horizontal: false, vertical: true)
+        if !unit.isEmpty { Text(unit).font(unitFont).foregroundStyle(unitColor).fixedSize(horizontal: false, vertical: true) }
     }
 }
 
 struct StatusBadge: View {
     let title: String
     let color: Color
+    var font: Font = .subheadline.bold()
 
     var body: some View {
-        Text(title).font(.caption.bold()).foregroundStyle(color)
+        Text(title).font(font).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(color.opacity(0.12), in: Capsule())
+            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 

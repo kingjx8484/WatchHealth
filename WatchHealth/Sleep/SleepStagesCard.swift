@@ -22,30 +22,29 @@ private extension SleepStages.Portion {
 
 struct SleepStagesCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .caption) private var laneWidth: CGFloat = 300
+    @ScaledMetric(relativeTo: .footnote) private var laneWidth: CGFloat = 330
     @State private var expanded = false
     let stages: SleepStages
     let mode: SleepMode
 
     var body: some View {
-        HealthCard(inset: 16) {
-            VStack(alignment: .leading, spacing: 16) {
+        let layout = DashboardLayout(typeSize: typeSize)
+        HealthCard {
+            VStack(alignment: .leading, spacing: 20) {
                 CardHeading(title: "睡眠阶段", symbol: "bed.double.fill", color: HealthStyle.purple)
                 if mode == .nap, stages.sessions.count > 1 {
-                    let stacked = typeSize >= .xxLarge
-                    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout())
                     ForEach(stages.sessions, id: \.start) { session in
-                        layout {
+                        CardRow {
                             Text("\(MetricFormatter.clock(session.start)) → \(MetricFormatter.clock(session.end))")
                                 .fixedSize(horizontal: false, vertical: true)
-                            if !stacked { Spacer() }
+                        } trailing: {
                             Text("小憩时段")
                         }
-                        .font(.subheadline).monospacedDigit().foregroundStyle(HealthStyle.muted)
+                        .font(.body).monospacedDigit().foregroundStyle(HealthStyle.muted)
                         .accessibilityElement(children: .combine)
                     }
                 }
-                if typeSize >= .xxLarge {
+                if layout.stacked {
                     ScrollView(.horizontal) {
                         SleepLanes(stages: stages).frame(width: laneWidth).padding(.bottom, 6)
                     }
@@ -54,30 +53,29 @@ struct SleepStagesCard: View {
                 }
                 DisclosureGroup("分段明细", isExpanded: $expanded) {
                     if expanded {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            Text("仅列出统计时段内的分段。无记录间隔不算清醒，也不计入占比。")
-                                .font(.caption).foregroundStyle(HealthStyle.muted)
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            Text("仅列统计时段内的分段。空白间隔不算清醒，不计入占比。")
+                                .font(.footnote).foregroundStyle(HealthStyle.muted)
                             ForEach(stages.summary.timelineRows(calendar: .current)) { row in
                                 Divider()
                                 SleepSegmentRow(row: row)
                             }
                         }.padding(.top, 8)
                     }
-                }.font(.subheadline.bold())
+                }.font(.headline)
                 distribution
-                let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: typeSize >= .xxLarge ? 1 : 2)
-                LazyVGrid(columns: columns, spacing: 10) {
+                LazyVGrid(columns: layout.metricColumns, spacing: 14) {
                     ForEach(stages.portions) { portion in
                         stageTile(portion)
                     }
                 }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(mode == .night ? "均值参考近 7 晚个人常态" : "均值参考此前 7 天的小憩记录")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(mode == .night ? "均值取此前 7 晚的有效记录" : "均值参考此前 7 天的小憩记录")
                         .fontWeight(.semibold)
-                    Text("占比按四个阶段的总时长计算，实际睡眠不含清醒时间。")
+                    Text("占比含清醒时长，实际睡眠不含清醒时长。")
                     if mode == .nap { Text("统计 12:00 到 18:00 的小憩，不计入夜间评分。") }
                 }
-                .font(.caption).foregroundStyle(HealthStyle.muted)
+                .font(.footnote).foregroundStyle(HealthStyle.muted)
             }
         }
     }
@@ -91,26 +89,21 @@ struct SleepStagesCard: View {
             }
             .clipShape(Capsule())
         }
-        .frame(height: 10).accessibilityHidden(true)
+        .frame(height: 14).accessibilityHidden(true)
     }
 
     private func stageTile(_ portion: SleepStages.Portion) -> some View {
-        let stacked = typeSize.isAccessibilitySize
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 5))
-        return VStack(alignment: .leading, spacing: 7) {
-            layout {
-                HStack(spacing: 5) {
-                    Circle().fill(portion.color).frame(width: 8, height: 8)
-                    Text(portion.title).font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
-                }
-                if !stacked { Spacer(minLength: 0) }
-                Text("\(portion.displayPercent)%").font(.caption.bold()).foregroundStyle(portion.color)
-                    .fixedSize()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle().fill(portion.color).frame(width: 10, height: 10)
+                Text(portion.title).font(.headline)
             }
+            Text("\(portion.displayPercent)%").font(.system(.title, design: .rounded, weight: .bold))
+                .foregroundStyle(portion.color)
             Text(MetricFormatter.duration(portion.seconds))
-                .font(.system(.title3, design: .rounded, weight: .bold))
+                .font(.system(.title2, design: .rounded, weight: .bold))
                 .fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 6) {
                 if let delta = portion.differenceMinutes?.rounded() {
                     let sign = delta > 0 ? "+" : ""
                     let number = MetricFormatter.number(delta == 0 ? 0 : delta)
@@ -126,9 +119,9 @@ struct SleepStagesCard: View {
                     Text("均值 \(mean)").foregroundStyle(HealthStyle.muted)
                 }
             }
-            .font(.caption.weight(.medium))
+            .font(.subheadline.weight(.medium))
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
         .background(portion.color.opacity(0.085), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .monospacedDigit().fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
@@ -137,14 +130,15 @@ struct SleepStagesCard: View {
 
 private struct SleepLanes: View {
     let stages: SleepStages
-    @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 38
+    @ScaledMetric(relativeTo: .footnote) private var rowHeight: CGFloat = 44
+    @ScaledMetric(relativeTo: .footnote) private var tickWidth: CGFloat = 42
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(stages.portions) { portion in
-                    Text(portion.title).font(.caption.weight(.medium)).foregroundStyle(HealthStyle.muted)
-                        .frame(height: rowHeight).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(portion.title).font(.footnote.weight(.medium)).foregroundStyle(HealthStyle.muted)
+                        .fixedSize().frame(height: rowHeight)
                 }
             }
             VStack(spacing: 5) {
@@ -182,11 +176,11 @@ private struct SleepLanes: View {
                 }
                 .frame(height: rowHeight * CGFloat(stages.portions.count)).clipped()
                 Canvas { context, size in
-                    for index in stages.ticks.indices {
+                    for index in stages.tickLabelIndices(width: size.width, labelWidth: tickWidth) {
                         guard let offset = stages.tickOffset(index, width: size.width) else { continue }
                         let anchor: UnitPoint = index == 0 ? .leading : (index == stages.ticks.count - 1 ? .trailing : .center)
                         let label: Text = Text(MetricFormatter.clock(stages.ticks[index], includingSeconds: stages.ticks.count == 2))
-                            .font(.caption2.monospacedDigit()).foregroundStyle(HealthStyle.muted)
+                            .font(.footnote.monospacedDigit()).foregroundStyle(HealthStyle.muted)
                         context.draw(label, at: CGPoint(x: offset, y: size.height / 2), anchor: anchor)
                     }
                 }

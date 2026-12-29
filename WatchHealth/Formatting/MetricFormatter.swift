@@ -56,6 +56,17 @@ enum MetricFormatter {
         return "/ \(label)\(number(progress.goal)) \(unit)"
     }
 
+    static func scoreLabel(_ title: String, score: Int?) -> String {
+        guard let score else { return "\(title)，暂未评分" }
+        return "\(title)，\(score) 分"
+    }
+
+    static func habitReading(_ progress: GoalProgress, unit: String) -> (value: String, spoken: String) {
+        guard progress.value != nil else { return ("—", "暂无记录") }
+        let value = progressValue(progress, digits: unit == "小时" ? 1 : 0)
+        return (value, "\(value)\(unit)")
+    }
+
     static func habitGoal(_ progress: GoalProgress, unit: String, personal: Bool) -> String {
         let label = personal ? "个人目标" : "固定目标"
         return "\(label) \(number(progress.goal, digits: 1))\(unit)"

@@ -6,16 +6,16 @@ struct SleepDebtCard: View {
     @Environment(HomeModel.self) private var home
     @State private var editingGoal = false
     let summary: SleepDebtSummary
+    let bedtime: BedtimeSuggestion?
     let night: GoalChange.SelectedNight
     private var goal: SleepGoal { home.goals.values.sleep }
 
     var body: some View {
-        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         HealthCard {
-            VStack(alignment: .leading, spacing: 16) {
-                layout {
+            VStack(alignment: .leading, spacing: 20) {
+                CardRow {
                     CardHeading(title: "睡眠债", symbol: "moon.zzz.fill", color: HealthStyle.purple)
-                    if typeSize < .xxLarge { Spacer(minLength: 4) }
+                } trailing: {
                     Button {
                         editingGoal = true
                     } label: {
@@ -23,19 +23,22 @@ struct SleepDebtCard: View {
                             Text("目标 \(MetricFormatter.number(goal.hours, digits: 1)) 小时")
                             Image(systemName: "slider.horizontal.3")
                         }
-                        .font(.caption.bold()).foregroundStyle(HealthStyle.purple)
-                        .padding(.horizontal, 11).padding(.vertical, 8)
-                        .background(HealthStyle.purple.opacity(0.1), in: Capsule())
-                        .frame(minHeight: 44).contentShape(Rectangle())
+                        .font(.subheadline.bold()).foregroundStyle(HealthStyle.purple)
+                        .fixedSize(horizontal: false, vertical: true).padding(12)
+                        .background(HealthStyle.purple.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
+                        .frame(minHeight: 48).contentShape(Rectangle())
                     }
                     .accessibilityLabel("调整每晚睡眠目标，当前\(MetricFormatter.duration(goal.seconds))")
                 }
-                Text(summary.coverage).font(.subheadline.weight(.medium)).monospacedDigit()
-                layout {
-                    VStack(alignment: .leading, spacing: 5) {
+                Text(summary.coverage).font(.headline).monospacedDigit()
+                let amounts = DashboardLayout(typeSize: typeSize).stacked
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+                amounts {
+                    VStack(alignment: .leading, spacing: 8) {
                         amount("待补时长", value: summary.missing, color: HealthStyle.ink)
                         if let excluded = summary.excluded {
-                            Text(excluded).font(.caption).foregroundStyle(HealthStyle.muted)
+                            Text(excluded).font(.footnote).foregroundStyle(HealthStyle.muted)
                         }
                     }
                     if let estimate = summary.estimate {
@@ -45,9 +48,19 @@ struct SleepDebtCard: View {
                 if let completion = summary.completion {
                     ProgressTrack(fraction: completion, color: HealthStyle.purple)
                     Text("目标完成 \(MetricFormatter.progressValue(GoalProgress(completion * 100, goal: 100)))%")
-                        .font(.caption.bold()).foregroundStyle(HealthStyle.muted)
+                        .font(.headline).foregroundStyle(HealthStyle.muted)
                 }
-                Text(summary.message).font(.subheadline).foregroundStyle(HealthStyle.muted)
+                Text(summary.message).font(.body).foregroundStyle(HealthStyle.muted)
+                if let bedtime, let day = Calendar.current.dateInterval(of: .day, for: night.day) {
+                    TimelineView(.explicit(bedtime.updates(in: day))) { context in
+                        if context.date < day.end {
+                            VStack(alignment: .leading, spacing: 20) {
+                                Divider()
+                                bedtimeSection(bedtime.asOf(context.date))
+                            }
+                        }
+                    }
+                }
             }
         }
         .sheet(isPresented: $editingGoal) {
@@ -55,11 +68,39 @@ struct SleepDebtCard: View {
         }
     }
 
+    @ViewBuilder
+    private func bedtimeSection(_ suggestion: BedtimeSuggestion) -> some View {
+        switch suggestion {
+        case .unavailable(let message):
+            Text(message).font(.body).foregroundStyle(HealthStyle.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        case .estimate(let start, let wake):
+            let calendar = Calendar.current
+            let tomorrow = calendar.startOfDay(for: wake)
+            let day = start < tomorrow ? "今天" : "明天"
+            let adjusted = calendar.timeZone.secondsFromGMT(for: start) != calendar.timeZone.secondsFromGMT(for: wake)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("今晚建议入睡（估算）").font(.title3.bold())
+                Text("\(day) \(MetricFormatter.clock(start, calendar: calendar))")
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
+                    .foregroundStyle(HealthStyle.purple)
+                Text("从明天 \(MetricFormatter.clock(wake, calendar: calendar)) 倒推建议时长。起床目标可在设置中调整。")
+                    .font(.body).foregroundStyle(HealthStyle.muted)
+                if adjusted {
+                    Text("今晚调钟，按实际经过的时长计算。")
+                        .font(.body).foregroundStyle(HealthStyle.muted)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
     private func amount(_ title: String, value: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.subheadline).foregroundStyle(HealthStyle.muted)
-            Text(value).font(.system(.title2, design: .rounded, weight: .bold))
-                .foregroundStyle(color).monospacedDigit().minimumScaleFactor(0.6).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline).foregroundStyle(HealthStyle.muted)
+            Text(value).font(.system(.largeTitle, design: .rounded, weight: .bold))
+                .foregroundStyle(color).monospacedDigit().fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     }
@@ -72,17 +113,17 @@ struct SleepScoreCard: View {
 
     var body: some View {
         HealthCard {
-            VStack(alignment: .leading, spacing: 17) {
-                HStack {
+            VStack(alignment: .leading, spacing: 20) {
+                CardRow {
                     CardHeading(title: "睡眠参考分构成", symbol: "chart.pie.fill", color: HealthStyle.purple)
-                    Spacer(minLength: 4)
-                    StatusBadge(title: "\(score.total) / 100", color: HealthStyle.purple)
+                } trailing: {
+                    StatusBadge(title: "\(score.total) / 100", color: HealthStyle.purple, font: .title2.bold())
                 }
                 component("时长", points: score.duration, limit: 50, color: HealthStyle.purple)
                 component("就寝时间", points: score.bedtime, limit: 30, color: HealthStyle.blue)
                 component("中断", points: score.interruptions, limit: 20, color: HealthStyle.aqua)
-                Text("三项合计 \(score.total) 分，满分 100 分。按当前目标回算，仅供个人记录参考。")
-                    .font(.caption).foregroundStyle(HealthStyle.muted)
+                Text("按当前目标回算，仅供个人参考。")
+                    .font(.footnote).foregroundStyle(HealthStyle.muted)
                 Divider()
                 DisclosureGroup(isExpanded: $expanded) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -94,18 +135,18 @@ struct SleepScoreCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                     .font(.subheadline).foregroundStyle(HealthStyle.muted).lineSpacing(3)
                 } label: {
-                    Text("评分说明").font(.subheadline.bold())
+                    Text("评分说明").font(.headline)
                 }
             }
         }
     }
 
     private func component(_ title: String, points: Int, limit: Int, color: Color) -> some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(title).font(.subheadline.weight(.medium))
-                Spacer()
-                Text("\(points) / \(limit)").font(.subheadline.bold()).monospacedDigit().foregroundStyle(color)
+        VStack(spacing: 10) {
+            CardRow {
+                Text(title).font(.headline)
+            } trailing: {
+                Text("\(points) / \(limit)").font(.title3.bold()).monospacedDigit().foregroundStyle(color)
             }
             ProgressTrack(fraction: Double(points) / Double(limit), color: color)
         }
@@ -118,11 +159,11 @@ struct SleepVitalsCard: View {
     let vitals: SleepVitals
 
     var body: some View {
-        HealthCard(inset: 16) {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
+        HealthCard {
+            VStack(alignment: .leading, spacing: 22) {
+                CardRow {
                     CardHeading(title: "生命体征", symbol: "heart.text.square.fill", color: HealthStyle.rose)
-                    Spacer(minLength: 4)
+                } trailing: {
                     switch vitals.conclusion {
                     case .stable: StatusBadge(title: "全部平稳", color: HealthStyle.teal)
                     case .deviation: StatusBadge(title: "有偏离项", color: HealthStyle.amber)
@@ -130,9 +171,7 @@ struct SleepVitalsCard: View {
                         StatusBadge(title: vitals.conclusion.rawValue, color: HealthStyle.muted)
                     }
                 }
-                let count = typeSize >= .accessibility3 ? 1 : (typeSize >= .xLarge ? 2 : 5)
-                let columns = Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top), count: count)
-                LazyVGrid(columns: columns, spacing: 16) {
+                LazyVGrid(columns: DashboardLayout(typeSize: typeSize).metricColumns, spacing: 22) {
                     ForEach(SleepVital.allCases, id: \.self) { vital in
                         if let comparison = vitals.comparisons[vital] {
                             VitalColumn(vital: vital, comparison: comparison, status: vitals.status(for: vital))
@@ -140,13 +179,13 @@ struct SleepVitalsCard: View {
                     }
                 }
                 if !vitals.failed.isEmpty {
-                    Text("部分或全部体征读取失败，请解锁后下拉重试。").font(.caption).foregroundStyle(HealthStyle.amber)
+                    Text("有体征读取失败，请解锁后下拉重试。").font(.subheadline).foregroundStyle(HealthStyle.amber)
                 }
                 if !vitals.pending.isEmpty {
-                    Text("待授权的体征不参与比较，可在读取项目中选择。").font(.caption).foregroundStyle(HealthStyle.muted)
+                    Text("待授权的体征不参与比较，可在读取项目中选择。").font(.subheadline).foregroundStyle(HealthStyle.muted)
                 }
-                Text("圆点为当夜中位数，色带是此前 28 晚的个人范围。每项至少需要 3 晚记录，偏离仅表示超出过往范围。")
-                    .font(.caption).foregroundStyle(HealthStyle.muted)
+                Text("圆点为当夜中位数。色带取此前 28 晚中至少 3 晚的记录，偏离只表示超出个人范围。")
+                    .font(.footnote).foregroundStyle(HealthStyle.muted)
             }
         }
     }
@@ -167,34 +206,34 @@ private struct VitalColumn: View {
         }
     }
 
-    private func number(_ value: Double?) -> String {
+    private func number(_ value: Double) -> String {
         MetricFormatter.number(value, digits: vital == .wrist ? 2 : 1)
     }
 
     var body: some View {
-        VStack(spacing: 5) {
-            Text(vital.rawValue).font(.caption.weight(.semibold))
-            Text(number(comparison.value)).font(.system(.headline, design: .rounded, weight: .bold)).monospacedDigit()
-            Text(vital.unit.displayName).font(.caption2).foregroundStyle(HealthStyle.muted)
-            ZStack(alignment: .bottom) {
-                Capsule().fill(HealthStyle.track).frame(width: 16, height: 84)
-                if comparison.range != nil {
-                    Capsule().fill(color.opacity(0.28)).frame(width: 16, height: 52).padding(.bottom, 16)
-                }
-                if let position = comparison.position {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(vital.rawValue).font(.headline)
+            if let value = comparison.value {
+                ReadingLine(value: number(value), unit: vital.unit.displayName,
+                            font: .system(.title, design: .rounded, weight: .bold))
+            }
+            if let position = comparison.position {
+                ZStack(alignment: .leading) {
+                    Capsule().fill(HealthStyle.track).frame(width: 84, height: 16)
+                    Capsule().fill(color.opacity(0.28)).frame(width: 52, height: 16).padding(.leading, 16)
                     Circle().fill(comparison.status == .within ? color : HealthStyle.amber)
                         .overlay(Circle().stroke(HealthStyle.surface, lineWidth: 2))
-                        .frame(width: 16, height: 16).offset(y: -68 * CGFloat(position))
+                        .frame(width: 16, height: 16).offset(x: 68 * CGFloat(position))
                 }
+                .padding(.vertical, 4).accessibilityHidden(true)
             }
-            .padding(.vertical, 4).accessibilityHidden(true)
-            Text(status).font(.caption2.bold()).foregroundStyle(statusColor)
+            Text(status).font(comparison.value == nil ? .headline : .subheadline.bold()).foregroundStyle(statusColor)
             if let range = comparison.range {
-                Text("\(number(range.lowerBound))–\(number(range.upperBound))")
-                    .font(.caption2).foregroundStyle(HealthStyle.muted).monospacedDigit()
+                Text("个人范围：\(number(range.lowerBound)) 至 \(number(range.upperBound)) \(vital.unit.displayName)")
+                    .font(.footnote).foregroundStyle(HealthStyle.muted).monospacedDigit()
             }
         }
-        .frame(maxWidth: .infinity).minimumScaleFactor(0.58).multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
     }
 

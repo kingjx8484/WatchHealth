@@ -129,6 +129,9 @@ final class HomeModel {
     private(set) var manager: HealthKitManager? = HealthKitManager()
     let log = DailyLog()
     let goals = GoalPreferences()
+    var todayCardPreferences = TodayCardPreferences.load() {
+        didSet { todayCardPreferences.save() }
+    }
     let exports = ExportSession()
     private(set) var readings = TodayReadings()
     private var reports = ReportVersions()

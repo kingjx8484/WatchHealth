@@ -293,6 +293,62 @@ final class AnalysisInsightsTests: XCTestCase {
         XCTAssertEqual(WeeklyReport.row(for: .sleep, history: earlier), weekly)
     }
 
+    func testShortNoticesKeepDirectionPrecisionAndRelativeThresholds() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .variability: [point(-2, 50), point(-1, 50), point(0, 39.75)],
+            .resting: [point(-2, 60), point(-1, 60), point(0, 66.5)]
+        ])
+        var selection = AnalysisSelection()
+        selection.metric = .variability
+        let lower = try XCTUnwrap(trend(history, selection: selection).noticeSummary)
+        XCTAssertEqual(lower, "今日低于本期中位数 10.25 毫秒，已达阈值（20%）。")
+        selection.metric = .resting
+        let higher = try XCTUnwrap(trend(history, selection: selection).noticeSummary)
+        XCTAssertEqual(higher, "今日高于本期中位数 6.5 次/分，已达阈值（10%）。")
+        XCTAssertLessThanOrEqual(max(lower.count, higher.count), 32)
+    }
+
+    func testShortNoticesKeepScoreAndMinuteThresholdsSeparateFromRules() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .variability: (-5 ... -1).map { point($0, 50) } + [point(0, 40)],
+            .exercise: [point(-2, 30), point(-1, 30), point(0, 75)],
+            .daylight: [point(-2, 80), point(-1, 80), point(0, 40)]
+        ])
+        let cases: [(AnalysisMetric, String)] = [
+            (.stress, "今日高于本期中位数 20 分，已达阈值（10 分）。"),
+            (.exercise, "今日高于本期中位数 45 分钟，已达阈值（30 分钟）。"),
+            (.daylight, "今日低于本期中位数 40 分钟，已达阈值（30 分钟）。")
+        ]
+        var selection = AnalysisSelection()
+        selection.period = .month
+        for (metric, expected) in cases {
+            selection.metric = metric
+            let report = trend(history, selection: selection)
+            let summary = try XCTUnwrap(report.noticeSummary)
+            XCTAssertEqual(summary, expected)
+            XCTAssertLessThanOrEqual(summary.count, 32)
+            XCTAssertTrue(report.noticeRule.contains("近 30 天（含今天）至少 3 天有效"))
+            XCTAssertTrue(report.noticeRule.contains("零值计入统计，不触发提示"))
+            XCTAssertTrue(report.noticeRule.contains("仅供个人趋势参考"))
+        }
+    }
+
+    func testShortNoticeNeverReusesDismissedOrEarlierReadings() {
+        let input = [point(-3, 30), point(-2, 30), point(0, 60)]
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: input])
+        var selection = AnalysisSelection()
+        selection.metric = .exercise
+        XCTAssertNotNil(trend(history, selection: selection).noticeSummary)
+        selection.dismissedNoticeDay = day(0)
+        XCTAssertNil(trend(history, selection: selection).noticeSummary)
+        selection.dismissedNoticeDay = nil
+        let earlier = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(-3, 30), point(-2, 30), point(-1, 60)]
+        ])
+        XCTAssertNil(trend(earlier, selection: selection).noticeSummary)
+        XCTAssertEqual(insights(earlier).highlights.first?.differenceLabel, "高于本期中位数 30 分钟")
+    }
+
     func testNoticeExplanationDescribesTodayAndPositiveValuesEvenWithoutNotice() {
         let note = AnalysisComparison.noticeRule(for: .exercise)
         for term in ["今日值", "中位数", "均为正", "30 分钟", "零值", "3 天"] {
@@ -384,9 +440,11 @@ final class AnalysisInsightsTests: XCTestCase {
         XCTAssertTrue(justInside.noticeReason?.contains("60 分钟") == true)
         let exact = trend(history(seconds: 21600, ongoing: false), selection: selection)
         XCTAssertEqual(exact.notice?.difference, -1)
+        XCTAssertEqual(exact.noticeSummary, "今日低于本期中位数 1 小时，已达阈值（60 分钟）。")
         let active = history(seconds: 21600, ongoing: true)
         let report = trend(active, selection: selection)
         XCTAssertNil(report.notice)
+        XCTAssertNil(report.noticeSummary)
         XCTAssertTrue(report.noticeReason?.contains("仍在记录") == true)
         XCTAssertEqual(report.series.points.count, 3)
         XCTAssertNil(report.readings(goals: DailyGoals()).rows.last?.difference)

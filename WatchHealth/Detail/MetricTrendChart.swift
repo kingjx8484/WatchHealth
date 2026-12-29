@@ -29,11 +29,11 @@ struct MetricTrendChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("\(caption)（\(trend.unit)）")
-                .font(.subheadline)
+                .font(.body)
                 .foregroundStyle(.secondary)
             if trend.aggregation == .count {
                 Text("今日次数与趋势按开始时间统计；原始记录和导出按结束时间筛选，跨午夜时日期可能不同。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Chart {
                 ForEach(trend.points) { point in marks(for: point) }
@@ -55,8 +55,11 @@ struct MetricTrendChart: View {
             .frame(height: typeSize.isAccessibilitySize ? 280 : 210)
             .accessibilityLabel("\(caption)趋势，近 \(trend.days.count) 天，单位\(trend.unit)")
             if let median = readings.median {
-                Text("近 \(trend.days.count) 天有 \(readings.recorded) 天记录 · 本期中位数 \(MetricFormatter.trendNumber(median)) \(trend.unit)")
-                    .font(.subheadline)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("近 \(trend.days.count) 天有 \(readings.recorded) 天记录 · 本期中位数").font(.headline)
+                    ReadingLine(value: MetricFormatter.trendNumber(median), unit: trend.unit)
+                }
+                .accessibilityElement(children: .combine)
             }
             TrendReadingList(readings: readings, selection: $selectedDay)
         }

@@ -4,6 +4,26 @@ import XCTest
 @testable import WatchHealth
 
 final class MetricFormatterTests: XCTestCase {
+    func testScoreLabelsDistinguishUnratedFromARealZeroForBothPhoneHeaders() {
+        for title in ["恢复分", "睡眠参考分"] {
+            XCTAssertEqual(MetricFormatter.scoreLabel(title, score: nil), "\(title)，暂未评分")
+            XCTAssertEqual(MetricFormatter.scoreLabel(title, score: 0), "\(title)，0 分")
+            XCTAssertEqual(MetricFormatter.scoreLabel(title, score: 100), "\(title)，100 分")
+        }
+    }
+
+    func testHabitReadingSpeaksMissingValuesWithoutUnitsAndKeepsGoalPrecision() {
+        let missing = MetricFormatter.habitReading(GoalProgress(nil, goal: 30), unit: "分")
+        XCTAssertEqual(missing.value, "—")
+        XCTAssertEqual(missing.spoken, "暂无记录")
+        let zero = MetricFormatter.habitReading(GoalProgress(0, goal: 30), unit: "分")
+        XCTAssertEqual(zero.value, "0")
+        XCTAssertEqual(zero.spoken, "0分")
+        let short = MetricFormatter.habitReading(GoalProgress(6.99, goal: 7), unit: "小时")
+        XCTAssertEqual(short.value, "不足7")
+        XCTAssertEqual(short.spoken, "不足7小时")
+    }
+
     func testUnsafePrecisionScalingAndSignedZero() {
         XCTAssertEqual(MetricFormatter.number(3.3, digits: -1), "3")
         XCTAssertEqual(MetricFormatter.number(3.5, digits: .max), "3.5")

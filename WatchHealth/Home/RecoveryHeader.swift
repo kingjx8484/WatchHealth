@@ -3,6 +3,8 @@ import SwiftUI
 
 struct RecoveryHeader: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var scoreSize: CGFloat = 56
+    @ScaledMetric(relativeTo: .largeTitle) private var ringDiameter: CGFloat = 166
     @State private var showsExplanation = false
     let date: Date
     let cards: TodayCards
@@ -15,14 +17,14 @@ struct RecoveryHeader: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(date.formatted(.dateTime.month().day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
-                        .font(.subheadline.weight(.medium)).foregroundStyle(HealthStyle.mint)
+                        .font(.body.weight(.medium)).foregroundStyle(HealthStyle.mint)
                     Text("今日").font(.system(.largeTitle, design: .rounded, weight: .bold))
                 }
                 Spacer()
                 if showsSummary {
                     Button { showsExplanation = true } label: {
                         Image(systemName: "info.circle").font(.title3)
-                            .frame(width: 44, height: 44).background(.white.opacity(0.13), in: Circle())
+                            .frame(minWidth: 48, minHeight: 48).background(.white.opacity(0.13), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("了解恢复分与今日状态")
@@ -34,41 +36,41 @@ struct RecoveryHeader: View {
     }
 
     private var summary: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 16)) : AnyLayout(HStackLayout(spacing: 18))
+        let stacked = DashboardLayout(typeSize: typeSize).stacked
+        return VStack(alignment: .leading, spacing: 20) {
+            let layout = stacked ? AnyLayout(VStackLayout(spacing: 18)) : AnyLayout(HStackLayout(spacing: 18))
             layout {
-                if typeSize.isAccessibilitySize {
-                    ReadingLine(value: report.score.map { String($0) } ?? "—", unit: "恢复分",
-                                font: .largeTitle.bold(), unitFont: .headline, unitColor: recoveryColor)
-                } else {
-                    scoreRing
-                }
-                VStack(alignment: .leading, spacing: 11) {
+                scoreDisplay
+                VStack(alignment: .leading, spacing: 14) {
                     if let level = report.level {
-                        Label(level.rawValue, systemImage: "sparkles")
-                            .font(.headline.bold()).padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(recoveryColor, in: Capsule())
-                            .foregroundStyle(AppTab.today.start)
+                        Label {
+                            Text(level.rawValue).foregroundStyle(.white)
+                        } icon: {
+                            Image(systemName: "sparkles").foregroundStyle(recoveryColor)
+                        }
+                            .font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 18))
                             .accessibilityLabel(Text(level.zoneLabel))
                     }
                     if cards.showsBuilding {
                         Label("建立中", systemImage: "circle.dotted")
-                            .font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(.white.opacity(0.16), in: Capsule())
+                            .font(.subheadline.bold()).padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 16))
                         if let reason = cards.buildingReason {
-                            Text(reason).font(.caption).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                            Text(reason).font(.footnote).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Text(cards.recoveryMessage)
-                        .font(.subheadline).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                        .font(.body).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                     if let basis = cards.recoveryBasis {
-                        Text(basis).font(.caption).foregroundStyle(HealthStyle.mint)
+                        Text(basis).font(.footnote).foregroundStyle(HealthStyle.mint)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity)
-            let statsLayout = typeSize >= .xLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            let statsLayout = stacked ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
             statsLayout {
                 stat("夜间心率变异性", symbol: "waveform.path.ecg", color: HealthStyle.mint,
                      value: MetricFormatter.number(report.night.hrv), unit: "毫秒",
@@ -76,14 +78,27 @@ struct RecoveryHeader: View {
                 stat("睡眠心率", symbol: "heart.fill", color: Color(red: 1, green: 0.76, blue: 0.78),
                      value: MetricFormatter.number(report.night.heartRate), unit: "次/分",
                      caption: cards.pulseCaption)
-                stat("实际睡眠", symbol: "moon.fill", color: Color(red: 1, green: 0.90, blue: 0.61),
-                     value: report.night.seconds.map { MetricFormatter.duration($0) } ?? "—", unit: "",
-                     caption: [cards.sleepComparison, cards.sleepCaption].compactMap { $0 }.joined(separator: "\n"))
             }
+            stat("实际睡眠", symbol: "moon.fill", color: Color(red: 1, green: 0.90, blue: 0.61),
+                 value: report.night.seconds.map { MetricFormatter.duration($0) } ?? "—", unit: "",
+                 caption: [cards.sleepComparison, cards.sleepCaption].compactMap { $0 }.joined(separator: "\n"))
             if let note = cards.comparisonNote {
-                Text(note).font(.caption).foregroundStyle(.white.opacity(0.9))
+                Text(note).font(.footnote).foregroundStyle(.white.opacity(0.9))
             }
         }
+    }
+
+    private var scoreDisplay: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                ReadingLine(value: report.score.map { String($0) } ?? "—", unit: "恢复分",
+                            font: .system(size: scoreSize, weight: .bold, design: .rounded), unitFont: .headline, unitColor: .white)
+            } else {
+                scoreRing
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(MetricFormatter.scoreLabel("恢复分", score: report.score))
     }
 
     private var scoreRing: some View {
@@ -93,33 +108,27 @@ struct RecoveryHeader: View {
             Circle().stroke(.white.opacity(0.42), style: StrokeStyle(lineWidth: 3, dash: [1, 6])).padding(21)
             VStack(spacing: 0) {
                 Text(report.score.map { String($0) } ?? "—")
-                    .font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
-                Text("恢复分").font(.subheadline.weight(.medium)).foregroundStyle(recoveryColor)
+                    .font(.system(size: scoreSize, weight: .bold, design: .rounded)).monospacedDigit()
+                Text("恢复分").font(.headline).foregroundStyle(.white)
             }
-            .lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 24)
         }
-        .aspectRatio(1, contentMode: .fit)
-        .frame(minWidth: 130, idealWidth: 162, maxWidth: 170)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(report.score.map { "恢复分，\($0) 分" } ?? "恢复分，暂未评分")
+        .frame(width: ringDiameter, height: ringDiameter)
     }
 
     private func stat(_ title: String, symbol: String, color: Color, value: String, unit: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
                 Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
                 Text(title)
             }
-            .font(.caption.weight(.semibold))
-            ReadingLine(value: value, unit: value == "—" ? "" : unit,
-                        font: .system(.title3, design: .rounded, weight: .bold), unitFont: .caption2, unitColor: .white)
-            .frame(minHeight: 27, alignment: .leading)
-            Text(caption).font(.caption2).foregroundStyle(.white.opacity(0.92))
+            .font(.subheadline.bold())
+            ReadingLine(value: value, unit: value == "—" ? "" : unit, unitColor: .white)
+            Text(caption).font(.footnote).foregroundStyle(.white.opacity(0.92))
         }
-        .monospacedDigit().minimumScaleFactor(0.6)
+        .monospacedDigit().fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 9).padding(.vertical, 13)
-        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(15)
+        .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.16)))
         .accessibilityElement(children: .combine)
     }
@@ -159,22 +168,22 @@ struct BaselineCard: View {
 
     var body: some View {
         HealthCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
+            VStack(alignment: .leading, spacing: 16) {
+                CardRow {
                     CardHeading(title: "个人基线", symbol: "chart.line.uptrend.xyaxis", color: HealthStyle.teal)
-                    Spacer()
+                } trailing: {
                     Button(action: onClose) {
-                        Image(systemName: "xmark").font(.subheadline.weight(.semibold))
-                            .foregroundStyle(HealthStyle.muted).frame(width: 44, height: 44)
+                        Image(systemName: "xmark").font(.headline)
+                            .foregroundStyle(HealthStyle.muted).frame(minWidth: 44, minHeight: 44)
                     }
                     .accessibilityLabel("关闭基线进度卡")
                 }
                 Text(message)
-                    .font(.subheadline.weight(.medium))
+                    .font(.headline)
                 ProgressTrack(fraction: DashboardMath.fraction(Double(days), of: Double(RecoveryReport.targetDays)),
                               color: HealthStyle.teal)
                 Text("睡觉时佩戴手表，积累 \(RecoveryReport.targetDays) 晚心率变异性记录。")
-                    .font(.caption).foregroundStyle(HealthStyle.muted)
+                    .font(.footnote).foregroundStyle(HealthStyle.muted)
             }
         }
     }
@@ -196,15 +205,15 @@ struct DailyStateCard: View {
 
     var body: some View {
         HealthCard {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
+            VStack(alignment: .leading, spacing: 14) {
+                CardRow {
                     CardHeading(title: "今日状态", symbol: "waveform", color: tint)
-                    Spacer()
+                } trailing: {
                     SignalBars(filled: state?.bars, color: tint)
                 }
-                Text(state?.rawValue ?? "—").font(.title2.bold()).foregroundStyle(tint)
+                Text(state?.rawValue ?? "—").font(.title.bold()).foregroundStyle(tint)
                 Text(message)
-                    .font(.subheadline).foregroundStyle(HealthStyle.muted)
+                    .font(.body).foregroundStyle(HealthStyle.muted)
             }
         }
     }

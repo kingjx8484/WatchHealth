@@ -22,10 +22,9 @@ struct WeeklyReport: Equatable {
 
     static func row(for metric: AnalysisMetric, history: AnalysisHistory) -> Row? {
         guard !history.failed.contains(metric), !history.pending.contains(metric) else { return nil }
-        let points = history.series(metric, in: .week).points
-        let values = points.filter { metric != .sleep || !history.ongoingSleepDays.contains($0.day) }.map(\.value)
-        guard let median = DashboardMath.median(values) else { return nil }
-        return Row(metric: metric, median: median, days: values.count)
+        let series = history.series(metric, in: .week, excludingOngoingSleep: true)
+        guard let median = series.median else { return nil }
+        return Row(metric: metric, median: median, days: series.points.count)
     }
 
     static func unavailableReason(for metric: AnalysisMetric, history: AnalysisHistory) -> String? {

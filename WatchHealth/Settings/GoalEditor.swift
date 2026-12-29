@@ -31,37 +31,61 @@ struct GoalEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("当前值", value: setting.formatted(change.original[setting]))
+                    CardRow {
+                        Text("当前值").font(.headline)
+                    } trailing: {
+                        Text(setting.formatted(change.original[setting])).font(.title2.bold()).monospacedDigit()
+                    }
+                    .accessibilityElement(children: .combine)
                     if setting == .sleep {
-                        Picker("每晚新目标", selection: $change.proposed) {
-                            ForEach(SleepGoal.choices, id: \.self) { minutes in
-                                Text(setting.formatted(minutes)).tag(minutes)
+                        Menu {
+                            Picker("每晚新目标", selection: $change.proposed) {
+                                ForEach(SleepGoal.choices, id: \.self) { minutes in
+                                    Text(setting.formatted(minutes)).tag(minutes)
+                                }
                             }
+                        } label: {
+                            CardRow {
+                                Text("每晚新目标").font(.headline)
+                            } trailing: {
+                                Label(setting.formatted(change.proposed), systemImage: "chevron.up.chevron.down")
+                                    .font(.title3.bold()).monospacedDigit().lineLimit(nil)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .multilineTextAlignment(.leading)
                         }
-                        .pickerStyle(.menu)
+                        .accessibilityLabel("每晚新目标").accessibilityValue(setting.formatted(change.proposed))
                     } else if setting == .cup {
                         WaterPresets(selection: change.proposed) { amount in
                             capacityInput = String(amount)
                             change.proposed = amount
                         }
-                        LabeledContent("自定义毫升") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("自定义毫升").font(.headline).accessibilityHidden(true)
                             TextField("10 至 2000", text: Binding(get: { capacityInput }, set: { input in
                                 capacityInput = input
                                 change.proposed = WaterServing.parse(input) ?? 0
                             }))
-                            .multilineTextAlignment(.trailing).keyboardType(.numberPad)
+                            .font(.title2.bold()).monospacedDigit().keyboardType(.numberPad)
+                            .accessibilityLabel("自定义毫升")
                         }
-                        Text("可选 10 至 2000 毫升，仅用于下一笔及之后的记录。")
-                            .font(.footnote).foregroundStyle(HealthStyle.muted)
+                        Text("10 至 2000 毫升，从下一杯生效。")
+                            .font(.subheadline).foregroundStyle(HealthStyle.muted)
                     } else {
-                        Stepper(value: $change.proposed, in: setting.configuration.range, step: setting.configuration.step) {
-                            Text("调整为 \(setting.formatted(change.proposed))")
+                        CardRow {
+                            Text("调整为 \(setting.formatted(change.proposed))").font(.title3.bold())
+                                .fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
+                        } trailing: {
+                            Stepper(setting.rawValue, value: $change.proposed, in: setting.configuration.range,
+                                    step: setting.configuration.step)
+                                .labelsHidden().fixedSize().accessibilityLabel("调整\(setting.rawValue)")
+                                .accessibilityValue(setting.formatted(change.proposed))
                         }
                     }
                 }
                 Section {
                     ForEach(impact, id: \.self) { line in
-                        Text(line).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                        Text(line).font(.body.weight(.medium)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
                     }
                     Text(change.explanation).font(.subheadline).foregroundStyle(HealthStyle.muted)
                 } header: {
@@ -70,6 +94,7 @@ struct GoalEditor: View {
                     Text("确认后按新设置计算，不修改历史健康记录或打卡记录。")
                 }
             }
+            .environment(\.defaultMinListRowHeight, 56)
             .navigationTitle("调整\(setting.rawValue)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

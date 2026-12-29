@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 struct WatchStatusView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title) private var glanceDiameter: CGFloat = 76
     @State private var page = WatchPage.recovery
     @ObservedObject var receiver: WatchSnapshotReceiver
     let date: Date
@@ -23,15 +24,16 @@ struct WatchStatusView: View {
                             Text(notice == .expired ? "等待今日更新" : notice.rawValue)
                                 .font(.headline).accessibilityAddTraits(.isHeader)
                             if notice == .expired, let last = receiver.snapshot, last.hasReadings {
-                                Text("上次更新 \(last.updatedAt, format: .dateTime.month().day().hour().minute())").font(.caption2)
+                                Text("上次更新 \(last.updatedAt, format: .dateTime.month().day().hour().minute().locale(Locale(identifier: "zh_CN")))")
+                                    .font(.caption).fixedSize(horizontal: false, vertical: true)
                             }
                             if let hint = display.hint { note(hint) }
                         } else if let snapshot = receiver.snapshot {
                             if item == .recovery { glance(snapshot) }
                             else if item == .sleep { sleep(snapshot) }
                             else { today(snapshot) }
-                            Text("\(snapshot.timeTitle) \(snapshot.readAt ?? snapshot.updatedAt, format: .dateTime.hour().minute())")
-                                .font(.caption2).foregroundStyle(.secondary)
+                            Text("\(snapshot.timeTitle) \(snapshot.readAt ?? snapshot.updatedAt, format: .dateTime.hour().minute().locale(Locale(identifier: "zh_CN")))")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         if receiver.activationFailed {
                             Text("同步失败").font(.footnote)
@@ -53,8 +55,8 @@ struct WatchStatusView: View {
 
     private func glance(_ snapshot: WatchSnapshot) -> some View {
         let color = snapshot.level?.zone.color ?? .secondary
-        let primary = score("恢复分", value: snapshot.recoveryScore, color: color)
-        let details = VStack(spacing: 6) {
+        let primary = score("恢复分", value: snapshot.recoveryScore, color: color, prominent: true)
+        let details = VStack(spacing: 8) {
             metric("睡眠", value: snapshot.sleepGlance, color: .cyan)
             metric(snapshot.thirdTitle, value: snapshot.thirdGlance, color: .mint)
         }
@@ -64,12 +66,13 @@ struct WatchStatusView: View {
                 details
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) { primary; details }.fixedSize()
-                    VStack(spacing: 6) { primary; details }
+                    HStack(spacing: 8) { primary; details }.fixedSize()
+                    VStack(spacing: 8) { primary; details }
                 }
             }
             if snapshot.level != nil {
-                Text(snapshot.recoveryText).font(.caption.bold()).foregroundStyle(color)
+                Text(snapshot.recoveryText).font(.footnote.bold()).foregroundStyle(color)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if let reading = snapshot.partialReading {
                 Text(reading).font(.footnote.bold()).foregroundStyle(.mint)
             }
@@ -93,14 +96,15 @@ struct WatchStatusView: View {
     private func today(_ snapshot: WatchSnapshot) -> some View {
         metric("今日状态", value: snapshot.stateText, color: .mint)
         if let stress = snapshot.stressScore {
-            Text("压力参考 \(stress) 分").font(.headline)
+            Text("压力参考 \(stress) 分").font(.title3.bold())
             note("与此前 28 天的个人基线相比，今日心率变异性越低，压力参考分越高。非实时测量。")
         } else {
             note("暂无压力参考分")
         }
-        if let dailyHRVText = snapshot.dailyHRVText { Text(dailyHRVText).font(.footnote) }
+        if let dailyHRVText = snapshot.dailyHRVText { Text(dailyHRVText).font(.body) }
         Divider()
-        Label(snapshot.steps == nil ? "暂无步数记录" : snapshot.stepsText, systemImage: "figure.walk").font(.headline)
+        Label(snapshot.steps == nil ? "暂无步数记录" : snapshot.stepsText, systemImage: "figure.walk").font(.title3.bold())
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(Text("步数，\(snapshot.stepsText)"))
         if let activity = snapshot.activity {
             if activity.hasProgress {
@@ -111,39 +115,42 @@ struct WatchStatusView: View {
                 }
                 .frame(width: 70, height: 70).padding(3).accessibilityHidden(true)
             }
-            if let value = activity.moveText { Text(value).font(.footnote.bold()) }
-            if activity.hasProgress { note(activity.ringText) }
+            if let value = activity.moveText { Text(value).font(.headline) }
+            if activity.hasProgress { Text(activity.ringText).font(.body).fixedSize(horizontal: false, vertical: true) }
             if activity.hasReference { note("部分圆环采用参考目标。") }
         }
     }
 
     private func metric(_ title: String, value: String, color: Color) -> some View {
-        VStack(spacing: 1) {
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-            Text(value).font(.footnote.bold()).foregroundStyle(color)
+        VStack(spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.system(.title3, design: .rounded, weight: .bold))
+                .foregroundStyle(color)
         }
         .fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
-    private func score(_ title: String, value: Int?, color: Color) -> some View {
+    private func score(_ title: String, value: Int?, color: Color, prominent: Bool = false) -> some View {
         if let value {
             if typeSize >= .xLarge {
-                Text("\(title) \(value)").font(.headline).foregroundStyle(color)
+                Text("\(title) \(value)").font(prominent ? .title.bold() : .title2.bold()).foregroundStyle(color)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityLabel(Text("\(title)，\(value) 分"))
             } else {
+                let diameter: CGFloat = prominent ? max(76, glanceDiameter) : 68
                 ZStack {
                     ring(Double(value) / 100, color: color)
                     VStack(spacing: 0) {
-                        Text(title).font(.caption2)
-                        Text("\(value)").font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(color)
+                        Text(title).font(prominent ? .caption : .caption2)
+                        Text("\(value)").font(.system(prominent ? .title : .title2, design: .rounded, weight: .bold))
+                            .foregroundStyle(color)
                     }
-                    .lineLimit(1).minimumScaleFactor(0.7)
                 }
-                .frame(width: 68, height: 68).padding(3)
+                .frame(width: diameter, height: diameter).padding(3)
                 .accessibilityElement(children: .ignore).accessibilityLabel(Text("\(title)，\(value) 分"))
             }
         } else {

@@ -82,17 +82,19 @@ struct SleepPage: View {
                 if mode == .night {
                     if dateRange != nil, response != nil {
                         Button { comparing = true } label: {
-                            Label("两晚对比", systemImage: "calendar.badge.clock")
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                            Label("两晚对比", systemImage: "calendar.badge.clock").font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 50)
                         }.buttonStyle(.bordered)
                     }
                     if stages?.summary.isOngoing == true {
                         Text("记录结束后再计算参考分、睡眠债和建议。")
                             .font(.subheadline).foregroundStyle(HealthStyle.muted)
                     } else if response != nil, response?.didFail != true {
-                        let summary = SleepDebtSummary(debt: data?.debt(goal: goal), through: request.day,
-                                                       today: today, calendar: calendar)
-                        SleepDebtCard(summary: summary, night: (day: request.day, data: data))
+                        let debt = data?.debt(goal: goal)
+                        let summary = SleepDebtSummary(debt: debt, through: request.day, today: today, calendar: calendar)
+                        let bedtime = BedtimeSuggestion(debt: debt, through: request.day, at: now,
+                                                        wakeGoal: home.goals.wake, calendar: calendar)
+                        SleepDebtCard(summary: summary, bedtime: bedtime, night: (day: request.day, data: data))
                     }
                     if let score {
                         SleepScoreCard(score: score, goal: goal, expanded: $scoreExpanded).id(SleepEvidence.score)
@@ -174,7 +176,7 @@ struct SleepPage: View {
 
     private func emptyCard(_ state: SleepEmptyState, day: Date, now: Date, calendar: Calendar) -> some View {
         HealthCard {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 16) {
                 CardHeading(title: mode.rawValue, symbol: mode == .night ? "moon.fill" : "sun.max.fill", color: HealthStyle.purple)
                 if state == .loading {
                     ProgressView(state.message(mode: mode))
@@ -188,7 +190,7 @@ struct SleepPage: View {
                     Text("如果已有记录，请在“健康”中检查读取权限。")
                 }
             }
-            .font(.subheadline).foregroundStyle(HealthStyle.muted)
+            .font(.body).foregroundStyle(HealthStyle.muted)
         }
     }
 }
@@ -236,6 +238,8 @@ struct SleepDateSheet: View {
 
 private struct SleepHeader: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var durationSize: CGFloat = 46
+    @ScaledMetric(relativeTo: .largeTitle) private var scoreSize: CGFloat = 40
     @Binding var mode: SleepMode
     @Binding var selection: SleepSelection
     let date: Date
@@ -251,12 +255,13 @@ private struct SleepHeader: View {
 
     private var isToday: Bool { date == today }
     private var isNight: Bool { mode == .night }
+    private var stacked: Bool { DashboardLayout(typeSize: typeSize).stacked }
     private var lavender: Color { Color(red: 0.83, green: 0.79, blue: 1) }
 
     var body: some View {
         let links = SleepEvidence.links(mode: mode, hasScore: score != nil, conclusion: conclusion)
-        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14)) : AnyLayout(HStackLayout(spacing: 12))
-        VStack(alignment: .leading, spacing: 16) {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(spacing: 12))
+        VStack(alignment: .leading, spacing: 20) {
             layout {
                 HStack(spacing: 9) {
                     Image(systemName: "moon.stars.fill").font(.title)
@@ -266,30 +271,38 @@ private struct SleepHeader: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HeaderSwitch(selection: $mode, options: SleepMode.allCases, tint: AppTab.sleep.start) { $0.rawValue }
-                    .frame(maxWidth: typeSize >= .xxLarge ? .infinity : 215)
+                    .frame(maxWidth: stacked ? .infinity : 215)
             }
             datePicker
             layout {
                 VStack(alignment: .leading, spacing: 12) {
-                    let badges = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
-                    badges {
-                        StatusBadge(title: periodLabel, color: .white)
-                        if links.contains(.vitals), let conclusion {
+                    if links.contains(.vitals), let conclusion {
+                        CardRow {
+                            StatusBadge(title: periodLabel, color: .white)
+                        } trailing: {
                             vitalsLink(conclusion)
                         }
+                    } else {
+                        StatusBadge(title: periodLabel, color: .white)
                     }
-                    .minimumScaleFactor(0.75)
                     duration
                     if !isNight, let stages, stages.sessions.count > 1 {
                         Text("共 \(stages.sessions.count) 段小憩").font(.headline).foregroundStyle(lavender)
                     } else if let stages {
                         let span = stages.span
-                        HStack(spacing: 8) {
-                            if stages.summary.clippedStart { Text(stages.startLabel).font(.caption) }
-                            Text(MetricFormatter.clock(span.start))
-                            Image(systemName: "arrow.right").font(.caption)
-                            if stages.summary.clippedEnd || stages.summary.isOngoing { Text(stages.endLabel).font(.caption) }
-                            Text(MetricFormatter.clock(span.end))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                if stages.summary.clippedStart { Text(stages.startLabel).font(.footnote) }
+                                Text(MetricFormatter.clock(span.start))
+                                Image(systemName: "arrow.right").font(.footnote)
+                                if stages.summary.clippedEnd || stages.summary.isOngoing { Text(stages.endLabel).font(.footnote) }
+                                Text(MetricFormatter.clock(span.end))
+                            }
+                            .fixedSize()
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("\(stages.startLabel) \(MetricFormatter.clock(span.start))")
+                                Text("\(stages.endLabel) \(MetricFormatter.clock(span.end))")
+                            }
                         }
                         .font(.headline).monospacedDigit().foregroundStyle(lavender)
                         .accessibilityElement(children: .ignore)
@@ -306,7 +319,8 @@ private struct SleepHeader: View {
                                 VStack(spacing: 8) {
                                     scoreDisplay
                                     if let scoreCaption {
-                                        Label("查看\(scoreCaption)", systemImage: "chevron.down").font(.caption)
+                                        Label("查看\(scoreCaption)", systemImage: "chevron.down").font(.footnote)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                             }
@@ -315,11 +329,11 @@ private struct SleepHeader: View {
                             scoreDisplay
                         }
                         if !links.contains(.score), let scoreCaption {
-                            Text(scoreCaption).font(.caption).foregroundStyle(lavender)
+                            Text(scoreCaption).font(.footnote).foregroundStyle(lavender)
                                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .frame(maxWidth: typeSize >= .xxLarge ? .infinity : 150)
+                    .frame(maxWidth: stacked ? .infinity : 150)
                 } else {
                     Image(systemName: "cloud.sun.fill").font(.system(size: 64))
                         .foregroundStyle(.white.opacity(0.86), Color.yellow.opacity(0.9))
@@ -340,21 +354,24 @@ private struct SleepHeader: View {
         return Button { showEvidence(.vitals) } label: {
             HStack(spacing: 3) {
                 StatusBadge(title: "体征" + result.rawValue, color: color)
-                Image(systemName: "chevron.down").font(.caption2)
+                Image(systemName: "chevron.down").font(.footnote).accessibilityHidden(true)
             }
             .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityHint("查看五项体征范围")
     }
 
-    @ViewBuilder
     private var scoreDisplay: some View {
-        if typeSize.isAccessibilitySize {
-            ReadingLine(value: score.map { String($0.total) } ?? "—", unit: "睡眠参考分",
-                        font: .largeTitle.bold(), unitFont: .headline, unitColor: lavender)
-        } else {
-            scoreRing
+        Group {
+            if stacked {
+                ReadingLine(value: score.map { String($0.total) } ?? "—", unit: "睡眠参考分",
+                            font: .system(size: scoreSize, weight: .bold, design: .rounded), unitFont: .headline, unitColor: lavender)
+            } else {
+                scoreRing
+            }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(MetricFormatter.scoreLabel("睡眠参考分", score: score?.total))
     }
 
     private var periodLabel: String {
@@ -364,30 +381,42 @@ private struct SleepHeader: View {
     }
 
     private var datePicker: some View {
-        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 0))
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 0))
         return layout {
-            HStack(spacing: 0) {
-                pageButton(.previous)
-                Button { choosingDate = true } label: {
-                    HStack(spacing: 4) {
-                        Text(date.formatted(.dateTime.year().month().day().weekday().locale(Locale(identifier: "zh_CN"))))
-                        if canChooseDate { Image(systemName: "calendar").accessibilityHidden(true) }
-                    }
-                    .font(.subheadline.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.68)
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            if typeSize.isAccessibilitySize {
+                dateButton
+                HStack(spacing: 24) {
+                    pageButton(.previous)
+                    pageButton(.next)
                 }
-                .disabled(!canChooseDate)
-                .accessibilityHint(canChooseDate ? "选择睡眠日期" : "")
-                pageButton(.next)
+            } else {
+                HStack(spacing: 0) {
+                    pageButton(.previous)
+                    dateButton
+                    pageButton(.next)
+                }
             }
-            if typeSize < .xxLarge { Spacer(minLength: 0) }
+            if !stacked { Spacer(minLength: 0) }
             if !isToday {
                 Button(isNight ? "回到昨夜" : "回到今天") { selection.returnToToday() }
-                    .font(.caption.bold()).minimumScaleFactor(0.75)
+                    .font(.footnote.bold()).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10).padding(.vertical, 7).background(.white.opacity(0.16), in: Capsule())
             }
         }
-        .buttonStyle(.plain).padding(.leading, -10)
+        .buttonStyle(.plain).padding(.leading, typeSize.isAccessibilitySize ? 0 : -10)
+    }
+
+    private var dateButton: some View {
+        Button { choosingDate = true } label: {
+            HStack(spacing: 4) {
+                Text(date.formatted(.dateTime.year().month().day().weekday().locale(Locale(identifier: "zh_CN"))))
+                if canChooseDate { Image(systemName: "calendar").accessibilityHidden(true) }
+            }
+            .font(.headline).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .disabled(!canChooseDate)
+        .accessibilityHint(canChooseDate ? "选择睡眠日期" : "")
     }
 
     private func pageButton(_ direction: SleepSelection.Direction) -> some View {
@@ -396,7 +425,7 @@ private struct SleepHeader: View {
             selection.move(direction, at: Date(), calendar: .current)
         } label: {
             Image(systemName: direction == .previous ? "chevron.left" : "chevron.right")
-                .font(.subheadline.bold()).frame(width: 44, height: 44).contentShape(Rectangle())
+                .font(.headline).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .disabled(!enabled).opacity(enabled ? 1 : 0.32)
         .accessibilityLabel(direction == .previous ? (isNight ? "上一夜" : "前一天") : (isNight ? "下一夜" : "后一天"))
@@ -407,7 +436,7 @@ private struct SleepHeader: View {
         let label = seconds.map { MetricFormatter.duration($0) } ?? "—"
         return Group {
             if typeSize.isAccessibilitySize {
-                Text(label).font(.largeTitle.bold())
+                Text(label)
             } else if let seconds, let minutes = MetricFormatter.wholeMinutes(seconds), minutes > 0 {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -419,15 +448,15 @@ private struct SleepHeader: View {
                         Text("分").font(.callout.bold())
                     }
                     .fixedSize()
-                    Text(label).font(.system(.title, design: .rounded, weight: .bold))
+                    Text(label).font(.system(.largeTitle, design: .rounded, weight: .bold))
                 }
             } else {
                 Text(label).font(.largeTitle.bold())
             }
         }
-        .font(.system(size: 44, weight: .bold, design: .rounded)).monospacedDigit()
-        .minimumScaleFactor(0.55)
-        .accessibilityElement(children: .ignore).accessibilityLabel("实际睡眠，\(label)")
+        .font(.system(size: durationSize, weight: .bold, design: .rounded)).monospacedDigit()
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore).accessibilityLabel(isNight ? "实际睡眠，\(label)" : "小憩时长，\(label)")
     }
 
     private var scoreRing: some View {
@@ -436,13 +465,11 @@ private struct SleepHeader: View {
                          track: .white.opacity(0.16), endColor: HealthStyle.mint)
             Circle().stroke(.white.opacity(0.38), style: StrokeStyle(lineWidth: 2, dash: [1, 6])).padding(17)
             VStack(spacing: 1) {
-                Text(score.map { String($0.total) } ?? "—").font(.system(size: 38, weight: .bold, design: .rounded))
-                Text("睡眠参考分").font(.caption.bold()).foregroundStyle(lavender)
+                Text(score.map { String($0.total) } ?? "—").font(.system(size: scoreSize, weight: .bold, design: .rounded))
+                Text("睡眠参考分").font(.footnote.bold()).foregroundStyle(lavender)
             }
-            .lineLimit(1).minimumScaleFactor(0.65).padding(.horizontal, 20)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16)
         }
-        .aspectRatio(1, contentMode: .fit).frame(minWidth: 112, idealWidth: 132, maxWidth: 144)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(score.map { "睡眠参考分，\($0.total) 分" } ?? "睡眠参考分，暂未评分")
+        .aspectRatio(1, contentMode: .fit).frame(minWidth: 124, idealWidth: 140, maxWidth: 150)
     }
 }

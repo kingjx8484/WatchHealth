@@ -28,7 +28,7 @@ struct MetricDetailView: View {
                 Text("最近 \(option.rawValue) 天").tag(option)
             }
         }
-        .pickerStyle(.segmented)
+        .modifier(AdaptivePickerLayout())
 
         MetricTrendPanel(metric: metric, manager: manager, period: period)
     }

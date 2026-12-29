@@ -26,7 +26,7 @@ struct SleepDetailView: View {
                     Text("昨夜").tag(false)
                     Text("最近 7 晚").tag(true)
                 }
-                .pickerStyle(.segmented)
+                .modifier(AdaptivePickerLayout())
             } footer: {
                 Text("按起床日统计前一晚 18:00 至当日 12:00 的记录。实际睡眠只计核心睡眠、深度睡眠和快速眼动睡眠。")
             }
@@ -74,17 +74,11 @@ private struct SleepSummaryRow: View {
                 if let note = summary.boundaryNote {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
-                LabeledContent("实际睡着", value: MetricFormatter.duration(duration))
-                    .font(.headline)
-                LabeledContent("分期合计（含清醒）", value: MetricFormatter.duration(summary.totalDuration))
-                    .font(.subheadline)
+                reading("实际睡着", seconds: duration, font: .title.bold())
+                reading("分期合计（含清醒）", seconds: summary.totalDuration)
                 Divider()
                 ForEach(SleepSummary.stages, id: \.self) { stage in
-                    LabeledContent(
-                        MetricFormatter.sleepStage(stage),
-                        value: MetricFormatter.duration(summary.duration(for: stage))
-                    )
-                    .font(.subheadline)
+                    reading(MetricFormatter.sleepStage(stage), seconds: summary.duration(for: stage))
                 }
             } else {
                 LabeledContent("实际睡着", value: "—")
@@ -93,13 +87,20 @@ private struct SleepSummaryRow: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 if !summary.segments.isEmpty {
-                    LabeledContent(summary.hasUnstagedSleep ? "清醒分期" : "仅有清醒分期",
-                                   value: MetricFormatter.duration(summary.duration(for: .awake)))
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    reading(summary.hasUnstagedSleep ? "清醒分期" : "仅有清醒分期", seconds: summary.duration(for: .awake))
                 }
             }
         }
         .monospacedDigit()
         .padding(.vertical, 6)
+    }
+
+    private func reading(_ title: String, seconds: TimeInterval, font: Font = .title3.bold()) -> some View {
+        CardRow {
+            Text(title).font(.body).foregroundStyle(.secondary)
+        } trailing: {
+            Text(MetricFormatter.duration(seconds)).font(font).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

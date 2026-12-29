@@ -4,28 +4,30 @@ import SwiftUI
 @MainActor
 struct HomeView: View {
     @Environment(HomeModel.self) private var model
-    @AppStorage("WatchHealth.baselineDismissed") private var baselineDismissed = false
 
     var body: some View {
         let cards = TodayCards(readings: model.readings, day: DashboardDay(at: Date()), access: model.access,
                                refreshing: model.isRefreshing, counts: model.log.counts,
                                goals: model.goals.values, pendingReadIDs: model.manager?.pendingReadIDs ?? [])
         let layout = TodayLayout(cards: cards, hasPendingTypes: !cards.pendingReadIDs.isEmpty,
-                                 baselineDismissed: baselineDismissed, syncMessage: model.syncMessage)
+                                 syncMessage: model.syncMessage, preferences: model.todayCardPreferences)
         DashboardPage(tab: .today) {
             RecoveryHeader(date: model.log.date, cards: cards, showsSummary: layout.showsSummary)
         } content: {
             ForEach(layout.sections, id: \.self) { section in
                 switch section {
                 case .loading(let message): ProgressView(message)
-                case .connection: connectionCard
+                case .connection: connectionCard(message: layout.connectionMessage)
                 case .accessGuide: HealthAccessPanel()
                 case .retry(let message):
-                    Label(message, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(HealthStyle.muted)
+                    Label(message, systemImage: "exclamationmark.circle").font(.body).foregroundStyle(HealthStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 case .quickRecords: QuickRecordCard()
                 case .state: DailyStateCard(state: cards.state, message: cards.stateMessage)
                 case .baseline:
-                    BaselineCard(days: cards.report.baselineDays, message: cards.baselineMessage) { baselineDismissed = true }
+                    BaselineCard(days: cards.report.baselineDays, message: cards.baselineMessage) {
+                        model.todayCardPreferences.setVisible(false, for: .baseline)
+                    }
                 case .habits: HabitsCard(habits: cards.habits, note: cards.habitNote)
                 case .activity: ActivityCard(rings: cards.rings, note: cards.activityNote)
                 case .metrics: MetricGrid(cards: cards)
@@ -37,16 +39,17 @@ struct HomeView: View {
         .task { await model.refreshIfDayChanged() }
     }
 
-    private var connectionCard: some View {
+    private func connectionCard(message: String) -> some View {
         HealthCard {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 16) {
                 CardHeading(title: TodayLayout.connectionTitle, symbol: "heart.fill", color: HealthStyle.rose)
-                Text(TodayLayout.connectionMessage).font(.subheadline).foregroundStyle(HealthStyle.muted)
+                Text(message).font(.body).foregroundStyle(HealthStyle.muted)
                 Button {
                     Task { await model.refresh(requestAccess: true) }
                 } label: {
-                    Text(TodayLayout.connectionAction).font(.subheadline.bold()).foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                    Text(TodayLayout.connectionAction).font(.headline).foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 50)
                 }
                 .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                 .tint(AppTab.today.start)
@@ -62,12 +65,8 @@ private struct MetricGrid: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let cards: TodayCards
 
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: typeSize >= .xxLarge ? 1 : 2)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             heading("身体指标", note: "最新采样 · 周趋势或参考刻度")
             grid(HealthMetric.bodyMetrics, bodyCards: true)
             heading("更多记录", note: "今日汇总自零点起算").padding(.top, 10)
@@ -77,18 +76,16 @@ private struct MetricGrid: View {
     }
 
     private func heading(_ title: String, note: String) -> some View {
-        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
-        return layout {
-            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            if typeSize < .xxLarge { Spacer() }
-            Text(note).font(.caption).foregroundStyle(HealthStyle.muted)
+        CardRow {
+            Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
+        } trailing: {
+            Text(note).font(.subheadline).foregroundStyle(HealthStyle.muted)
         }
         .padding(.horizontal, 3)
     }
 
     private func grid(_ metrics: [HealthMetric], bodyCards: Bool) -> some View {
-        LazyVGrid(columns: columns, spacing: 12) {
+        LazyVGrid(columns: DashboardLayout(typeSize: typeSize).metricColumns, spacing: 14) {
             ForEach(metrics) { metric in
                 let pending = cards.pendingReadIDs.contains(metric.id)
                 NavigationLink(value: DashboardRoute(metric: metric)) {

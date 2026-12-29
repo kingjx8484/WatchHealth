@@ -39,14 +39,19 @@ struct TrendReadings {
             return GoalProgress(value, goal: Double(goal)).achieved
         }
 
-        var valueLabel: String {
-            guard let value else { return "无记录" }
-            var label = MetricFormatter.trendNumber(value) + " " + unit
-            guard let goal, let achieved else { return label }
+        var reading: (number: String, detail: String)? {
+            guard let value else { return nil }
+            var number = MetricFormatter.trendNumber(value)
+            guard let goal, let achieved else { return (number, unit) }
             if !achieved && MetricFormatter.number(value, digits: 2) == String(goal) {
-                label = "不足 \(goal) \(unit)"
+                number = "不足 \(goal)"
             }
-            return label + (achieved ? " · 达成" : " · 未达成")
+            return (number, unit + (achieved ? " · 达成" : " · 未达成"))
+        }
+
+        var valueLabel: String {
+            guard let reading else { return "无记录" }
+            return "\(reading.number) \(reading.detail)"
         }
 
         var detail: String? {

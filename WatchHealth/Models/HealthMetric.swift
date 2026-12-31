@@ -94,7 +94,7 @@ enum MetricUnit: String, Sendable {
 
     var displayName: String {
         switch self {
-        case .celsius: return "摄氏度"
+        case .celsius: return rawValue
         case .oxygenUptake: return "毫升/千克/分"
         case .decibels: return "A 计权分贝"
         default: return rawValue

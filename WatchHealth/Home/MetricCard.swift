@@ -1,5 +1,31 @@
 import SwiftUI
 
+enum MetricCardCopy {
+    static func reading(for snapshot: MetricSnapshot?) -> (main: String, detail: String)? {
+        guard let snapshot else { return nil }
+        if case .value(let sample) = snapshot.latest { return MetricFormatter.value(sample.value) }
+        if case .value(let value) = snapshot.today { return MetricFormatter.value(value) }
+        return nil
+    }
+
+    static func status(for snapshot: MetricSnapshot?, placeholder: String) -> String? {
+        guard let snapshot else { return compactPlaceholder(placeholder) }
+        switch snapshot.latest {
+        case .value: return nil
+        case .empty: return snapshot.today.hasValue ? "今日汇总" : "暂无记录"
+        case .failed: return snapshot.today.hasValue ? "今日汇总" : "读取失败 · 下拉重试"
+        }
+    }
+
+    static func compactPlaceholder(_ placeholder: String) -> String {
+        if placeholder.contains("授权") { return "等待授权" }
+        if placeholder.contains("失败") { return "读取失败 · 下拉重试" }
+        if placeholder.contains("正在读取") { return "读取中" }
+        if placeholder.contains("暂无") { return "暂无记录" }
+        return placeholder
+    }
+}
+
 struct MetricCardHeading: View {
     let title: String
     let symbol: String
@@ -7,16 +33,15 @@ struct MetricCardHeading: View {
     let canOpen: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                IconBadge(symbol: symbol, color: color, size: 38)
-                Spacer(minLength: 0)
-                if canOpen {
-                    Image(systemName: "chevron.right").font(.footnote.bold())
-                        .foregroundStyle(HealthStyle.muted).accessibilityHidden(true)
-                }
+        HStack(spacing: HealthDesignTokens.headingSpacing) {
+            IconBadge(symbol: symbol, color: color)
+            Text(title).font(HealthDesignTokens.cardTitleFont).foregroundStyle(HealthStyle.ink)
+                .lineLimit(1).minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
+            if canOpen {
+                Image(systemName: "chevron.right").font(.caption.weight(.bold))
+                    .foregroundStyle(HealthStyle.muted).accessibilityHidden(true)
             }
-            Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -28,7 +53,7 @@ struct MetricCard: View {
     var placeholder = "正在读取…"
 
     var body: some View {
-        HealthCard(inset: 16) {
+        HealthCard {
             content.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         }
         .contentShape(Rectangle())
@@ -36,39 +61,18 @@ struct MetricCard: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: HealthDesignTokens.headingSpacing) {
             MetricCardHeading(title: metric.title, symbol: metric.symbol, color: tint, canOpen: !needsAccess)
-            if let snapshot {
-                switch snapshot.latest {
-                case .value(let sample):
-                    let parts = MetricFormatter.value(sample.value)
-                    reading(parts.main, detail: parts.detail, time: MetricFormatter.sampleTime(sample.endDate))
-                    Text(sample.sourceLabel)
-                        .font(.footnote).foregroundStyle(HealthStyle.muted)
-                case .empty:
-                    reading("—", time: "暂无可读记录")
-                case .failed:
-                    reading("—", time: "读取失败，请下拉重试")
-                }
+            if let parts = MetricCardCopy.reading(for: snapshot) {
+                ReadingLine(value: parts.main, unit: parts.detail)
             } else {
-                reading("—", time: placeholder)
+                ReadingLine(value: "—", unit: "")
             }
-            if let snapshot {
-                Divider()
-                Text(MetricFormatter.summary(snapshot.today, for: metric))
-                    .font(.subheadline)
-                    .foregroundStyle(HealthStyle.muted)
-                    .monospacedDigit()
+            if let status = MetricCardCopy.status(for: snapshot, placeholder: placeholder) {
+                Text(status).font(HealthDesignTokens.footnoteFont).foregroundStyle(HealthStyle.muted)
+                    .lineLimit(1).minimumScaleFactor(0.75)
             }
         }
-    }
-
-    private func reading(_ main: String, detail: String = "", time: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ReadingLine(value: main, unit: detail)
-            Text(time).font(.footnote).foregroundStyle(HealthStyle.muted)
-        }
-        .monospacedDigit()
     }
 
     private var tint: Color {

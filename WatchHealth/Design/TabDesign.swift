@@ -128,20 +128,22 @@ struct DashboardPage<Header: View, Content: View>: View {
                 header
                     .foregroundStyle(.white)
                     .frame(maxWidth: 620, alignment: .leading)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 14)
-                    .padding(.bottom, 54)
+                    .padding(.horizontal, HealthDesignTokens.cardInset)
+                    .padding(.top, HealthDesignTokens.cardSpacing)
+                    .padding(.bottom, 36)
                     .frame(maxWidth: .infinity)
                     .background { HeaderBackdrop(tab: tab).equatable() }
-                VStack(alignment: .leading, spacing: 20) { content }
+                VStack(alignment: .leading, spacing: HealthDesignTokens.sectionSpacing) { content }
                     .frame(maxWidth: 620, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 20)
+                    .padding(.horizontal, HealthDesignTokens.cardInset)
+                    .padding(.vertical, HealthDesignTokens.sectionSpacing)
                     .frame(maxWidth: .infinity)
                     .background(HealthStyle.canvas, in: UnevenRoundedRectangle(
-                        topLeadingRadius: 32, topTrailingRadius: 32, style: .continuous
+                        topLeadingRadius: HealthDesignTokens.cardCornerRadius + 8,
+                        topTrailingRadius: HealthDesignTokens.cardCornerRadius + 8,
+                        style: .continuous
                     ))
-                    .padding(.top, -32)
+                    .padding(.top, -(HealthDesignTokens.cardCornerRadius + 8))
             }
         }
         .scrollBounceBehavior(.always, axes: .vertical)

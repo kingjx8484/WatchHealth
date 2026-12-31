@@ -2,13 +2,12 @@ import HealthKit
 import SwiftUI
 
 struct BodyMetricCard: View {
-    @ScaledMetric(relativeTo: .footnote) private var chartHeight: CGFloat = 54
+    private let chartHeight = HealthDesignTokens.miniChartHeight
     let metric: HealthMetric
     let snapshot: MetricSnapshot?
     let history: MetricHistory?
     let placeholder: String
     let canOpen: Bool
-    let historyMessage: String?
 
     private var identifier: HKQuantityTypeIdentifier { HKQuantityTypeIdentifier(rawValue: metric.id) }
 
@@ -18,13 +17,16 @@ struct BodyMetricCard: View {
     }
 
     private var number: Double? {
-        guard let sample, case .quantity(let value, let unit) = sample.value else { return nil }
+        let value: MetricValue?
+        if let sample {
+            value = sample.value
+        } else if let snapshot, case .value(let today) = snapshot.today {
+            value = today
+        } else {
+            value = nil
+        }
+        guard case .quantity(let value, let unit) = value else { return nil }
         return unit.displayValue(value)
-    }
-
-    private var time: String {
-        if let sample { return MetricFormatter.sampleTime(sample.endDate) }
-        return placeholder
     }
 
     private var title: String {
@@ -46,37 +48,18 @@ struct BodyMetricCard: View {
     }
 
     var body: some View {
-        HealthCard(inset: 16) {
-            VStack(alignment: .leading, spacing: 12) {
+        HealthCard {
+            VStack(alignment: .leading, spacing: HealthDesignTokens.headingSpacing) {
                 MetricCardHeading(title: title, symbol: metric.symbol, color: tint, canOpen: canOpen)
-                let parts = sample.map { MetricFormatter.value($0.value) }
-                ReadingLine(value: parts?.main ?? "—", unit: parts?.detail ?? "")
-                if identifier == .oxygenSaturation || identifier == .vo2Max {
-                    if number != nil { chart.frame(minHeight: chartHeight) }
-                    if let historyMessage {
-                        Text(historyMessage).font(.footnote).foregroundStyle(HealthStyle.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if identifier == .vo2Max, number != nil {
-                        Text("最新值分段").font(.footnote).foregroundStyle(HealthStyle.muted)
-                    }
-                } else if let historyMessage {
-                    Text(historyMessage).font(.footnote).foregroundStyle(HealthStyle.muted)
-                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: chartHeight)
+                if let parts = MetricCardCopy.reading(for: snapshot) {
+                    ReadingLine(value: parts.main, unit: parts.detail)
+                    if showsMiniElement { chart.frame(height: chartHeight) }
                 } else {
-                    chart.frame(height: chartHeight)
-                    if let summary = history?.weekSummary(for: metric) {
-                        Text(summary).font(.footnote).foregroundStyle(HealthStyle.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    ReadingLine(value: "—", unit: "")
                 }
-                Text(time).font(.footnote).foregroundStyle(HealthStyle.muted)
-                if let sample {
-                    Text(sample.sourceLabel).font(.footnote).foregroundStyle(HealthStyle.muted)
-                }
-                if let snapshot, canOpen {
-                    Text(MetricFormatter.summary(snapshot.today, for: metric))
-                        .font(.subheadline).foregroundStyle(HealthStyle.muted).fixedSize(horizontal: false, vertical: true)
+                if let status = MetricCardCopy.status(for: snapshot, placeholder: placeholder) {
+                    Text(status).font(HealthDesignTokens.footnoteFont).foregroundStyle(HealthStyle.muted)
+                        .lineLimit(1).minimumScaleFactor(0.75)
                 }
             }
             .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -102,15 +85,12 @@ struct BodyMetricCard: View {
             VStack(spacing: 2) {
                 RangeLocator(value: number, reference: history?.baseline, range: 85...100, color: tint)
                 HStack(spacing: 4) {
-                    Text("85%")
+                    Text("85%").lineLimit(1).minimumScaleFactor(0.75)
                     Spacer(minLength: 0)
-                    Text("100%")
-                }
-                if let reference {
-                    Text(reference).fixedSize(horizontal: false, vertical: true)
+                    Text("100%").lineLimit(1).minimumScaleFactor(0.75)
                 }
             }
-            .font(.footnote).foregroundStyle(HealthStyle.muted)
+            .font(HealthDesignTokens.footnoteFont).foregroundStyle(HealthStyle.muted)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("血氧刻度，85% 至 100%")
             .accessibilityValue(Text(reference ?? ""))
@@ -119,5 +99,9 @@ struct BodyMetricCard: View {
         default:
             Sparkline(values: values, color: tint).equatable()
         }
+    }
+
+    private var showsMiniElement: Bool {
+        identifier == .oxygenSaturation || identifier == .vo2Max || history?.hasWeekData == true
     }
 }

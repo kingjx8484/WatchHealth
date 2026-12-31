@@ -24,7 +24,7 @@ struct SleepComparison {
 
         private func label(_ value: Double, delta: Bool = false) -> String {
             guard let unit else { return MetricFormatter.duration(value) }
-            let number = MetricFormatter.trendNumber(value)
+            let number = MetricFormatter.metricNumber(value, unitName: unit)
             if unit == MetricUnit.percent.displayName { return number + (delta ? " 个百分点" : "%") }
             return "\(number) \(unit)"
         }

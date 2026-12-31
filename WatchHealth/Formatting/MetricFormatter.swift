@@ -75,10 +75,11 @@ enum MetricFormatter {
     static func value(_ value: MetricValue) -> (main: String, detail: String) {
         switch value {
         case .quantity(let number, let unit):
+            if unit == .celsius { return wristTemperature(number) }
             let digits: Int
             switch unit {
             case .steps, .floors: digits = 0
-            case .celsius, .metersPerSecond, .kilocalories: digits = 2
+            case .metersPerSecond, .kilocalories: digits = 2
             default: digits = 1
             }
             let scaled = unit.displayValue(number)
@@ -93,6 +94,19 @@ enum MetricFormatter {
         case .recordingCount(let count):
             return (String(count), "次")
         }
+    }
+
+    static func wristTemperature(_ value: Double?) -> (main: String, detail: String) {
+        guard let value, value.isFinite else { return ("—", MetricUnit.celsius.rawValue) }
+        return (value.formatted(.number.precision(.fractionLength(1)).locale(chinese)), MetricUnit.celsius.rawValue)
+    }
+
+    static func metricNumber(_ value: Double, unit: MetricUnit) -> String {
+        unit == .celsius ? wristTemperature(value).main : trendNumber(value)
+    }
+
+    static func metricNumber(_ value: Double, unitName: String) -> String {
+        unitName == MetricUnit.celsius.rawValue ? wristTemperature(value).main : trendNumber(value)
     }
 
     static func summary(_ result: QueryResult<MetricValue>, for metric: HealthMetric) -> String {

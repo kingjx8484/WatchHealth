@@ -51,14 +51,14 @@ final class MetricFormatterTests: XCTestCase {
         let oxygen = MetricFormatter.value(.quantity(0.975, .percent))
         XCTAssertEqual(oxygen.main, "97.5")
         XCTAssertEqual(oxygen.detail, "%")
-        XCTAssertEqual(MetricFormatter.value(.quantity(36.126, .celsius)).main, "36.13")
+        XCTAssertEqual(MetricFormatter.value(.quantity(36.126, .celsius)).main, "36.1")
         XCTAssertEqual(MetricFormatter.value(.quantity(42.2, .steps)).main, "42")
         XCTAssertEqual(MetricFormatter.value(.quantity(65, .perMinute)).detail, "次/分")
     }
 
-    func testChineseDisplayUnitsPreserveOriginalExportUnits() throws {
+    func testDisplayUnitsPreserveOriginalExportUnits() throws {
         let cases: [(HKQuantityTypeIdentifier, String, String)] = [
-            (.appleSleepingWristTemperature, "摄氏度", "°C"),
+            (.appleSleepingWristTemperature, "°C", "°C"),
             (.vo2Max, "毫升/千克/分", "mL/kg/min"),
             (.environmentalAudioExposure, "A 计权分贝", "dB(A)")
         ]

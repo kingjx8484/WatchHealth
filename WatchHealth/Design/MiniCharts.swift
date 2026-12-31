@@ -119,19 +119,17 @@ struct RangeLocator: View {
 }
 
 struct UptakeScale: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
     let selected: OxygenUptakeBand?
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 4))
-        layout {
+        HStack(spacing: HealthDesignTokens.headingSpacing / 2) {
             ForEach(OxygenUptakeBand.allCases, id: \.rawValue) { band in
                 let active = band == selected
                 VStack(spacing: 6) {
                     Capsule().fill(active ? HealthStyle.purple : HealthStyle.track).frame(height: 7)
                     Text(band.title).font(.footnote.weight(active ? .bold : .regular))
                         .foregroundStyle(active ? HealthStyle.purple : HealthStyle.muted)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1).minimumScaleFactor(0.7)
                 }
             }
         }

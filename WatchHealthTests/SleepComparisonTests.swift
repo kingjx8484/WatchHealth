@@ -113,7 +113,7 @@ final class SleepComparisonTests: XCTestCase {
         let oxygen = try XCTUnwrap(report.vitalRows.first { $0.title == "血氧" })
         XCTAssertEqual(oxygen.selectedLabel, "98%")
         XCTAssertEqual(oxygen.differenceLabel, "+2 个百分点")
-        XCTAssertEqual(report.vitalRows.last?.differenceLabel, "+0.25 摄氏度")
+        XCTAssertEqual(report.vitalRows.last?.differenceLabel, "+0.3 °C")
         XCTAssertEqual(report.vitalRows.first(where: { $0.title == "呼吸" })?.referenceLabel, "无记录")
     }
 
@@ -126,7 +126,7 @@ final class SleepComparisonTests: XCTestCase {
             .wrist: .value([TimedReading(date: date(5), value: 36), TimedReading(date: date(-1400), value: 36)])
         ], pendingReadIDs: [SleepVital.variability.identifier.rawValue, SleepVital.oxygen.identifier.rawValue])
         let report = comparison(selected, reference, vitals: vitals)
-        XCTAssertEqual(report.vitalRows.map(\.selectedLabel), ["待授权", "读取失败", "无记录", "待授权", "36 摄氏度"])
+        XCTAssertEqual(report.vitalRows.map(\.selectedLabel), ["待授权", "读取失败", "无记录", "待授权", "36.0 °C"])
         XCTAssertEqual(report.vitalRows.map(\.difference), [nil, nil, nil, nil, 0])
         XCTAssertEqual(report.vitalRows.last?.differenceLabel, "相同")
         XCTAssertEqual(report.rows.first?.difference, -3600)

@@ -1,14 +1,32 @@
 import Foundation
+import HealthKit
 import SwiftUI
 
 @MainActor
 struct MetricDetailView: View {
+    @Environment(HomeModel.self) private var home
     let metric: HealthMetric
     let manager: HealthKitManager
     @Binding var period: TrendPeriod
 
     var body: some View {
         DetailList(metric: metric, manager: manager) {
+            if let snapshot = home.snapshots[metric.id] {
+                Section("今日摘要") {
+                    Text(MetricFormatter.summary(snapshot.today, for: metric))
+                        .font(HealthDesignTokens.bodyFont).foregroundStyle(HealthStyle.muted)
+                    if let history = home.currentReadings.dashboard?.history[metric.id],
+                       let summary = history.weekSummary(for: metric) {
+                        Text(summary).font(HealthDesignTokens.footnoteFont).foregroundStyle(HealthStyle.muted)
+                    }
+                    if metric.id == HKQuantityTypeIdentifier.oxygenSaturation.rawValue {
+                        Text(home.currentReadings.dashboard?.history[metric.id]?.baseline == nil
+                             ? "暂无此前 28 天常态"
+                             : "此前 28 天常态")
+                            .font(HealthDesignTokens.footnoteFont).foregroundStyle(HealthStyle.muted)
+                    }
+                }
+            }
             if case .electrocardiogram = metric.source {
                 Section {
                     DisclosureGroup("每日记录次数趋势") {

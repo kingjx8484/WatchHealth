@@ -42,7 +42,7 @@ struct HomeView: View {
 
     private func connectionCard(message: String) -> some View {
         HealthCard {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: HealthDesignTokens.cardSpacing) {
                 CardHeading(title: TodayLayout.connectionTitle, symbol: "heart.fill", color: HealthStyle.rose)
                 Text(message).font(.body).foregroundStyle(HealthStyle.muted)
                 ReadRequestWarning()
@@ -51,7 +51,7 @@ struct HomeView: View {
                 } label: {
                     Text(TodayLayout.connectionAction).font(.headline).foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .frame(maxWidth: .infinity, minHeight: HealthDesignTokens.controlHeight)
                 }
                 .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                 .tint(AppTab.today.start)
@@ -68,10 +68,10 @@ private struct MetricGrid: View {
     let cards: TodayCards
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: HealthDesignTokens.sectionSpacing) {
             heading("身体指标", note: "最新采样 · 周趋势或参考刻度")
             grid(HealthMetric.bodyMetrics, bodyCards: true)
-            heading("更多记录", note: "今日汇总自零点起算").padding(.top, 10)
+            heading("更多记录", note: "今日汇总自零点起算").padding(.top, HealthDesignTokens.cardSpacing)
             grid(HealthMetric.otherMetrics, bodyCards: false)
         }
         .buttonStyle(.plain)
@@ -87,7 +87,7 @@ private struct MetricGrid: View {
     }
 
     private func grid(_ metrics: [HealthMetric], bodyCards: Bool) -> some View {
-        LazyVGrid(columns: DashboardLayout(typeSize: typeSize).metricColumns, spacing: 14) {
+        LazyVGrid(columns: DashboardLayout(typeSize: typeSize).metricColumns, spacing: HealthDesignTokens.cardSpacing) {
             ForEach(metrics) { metric in
                 let pending = cards.pendingReadIDs.contains(metric.id)
                 NavigationLink(value: DashboardRoute(metric: metric)) {
@@ -95,8 +95,7 @@ private struct MetricGrid: View {
                     let placeholder = cards.metricPlaceholder(for: metric)
                     if bodyCards {
                         BodyMetricCard(metric: metric, snapshot: snapshot, history: pending ? nil : cards.readings.dashboard?.history[metric.id],
-                                       placeholder: placeholder, canOpen: cards.access == .requested && !pending,
-                                       historyMessage: pending ? nil : cards.historyMessage(for: metric))
+                                       placeholder: placeholder, canOpen: cards.access == .requested && !pending)
                     } else {
                         MetricCard(metric: metric, snapshot: snapshot, needsAccess: cards.access != .requested || pending,
                                    placeholder: placeholder)

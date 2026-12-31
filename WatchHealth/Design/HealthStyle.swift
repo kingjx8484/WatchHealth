@@ -27,13 +27,31 @@ enum HealthStyle {
     }
 }
 
+enum HealthDesignTokens {
+    static let cardInset: CGFloat = 16
+    static let cardCornerRadius: CGFloat = 20
+    static let cardSpacing: CGFloat = 12
+    static let gridSpacing: CGFloat = 14
+    static let sectionSpacing: CGFloat = 16
+    static let headingSpacing: CGFloat = 8
+    static let iconSize: CGFloat = 26
+    static let primaryNumberPointSize: CGFloat = 28
+    static let compactRingSize: CGFloat = 82
+    static let controlHeight: CGFloat = 44
+    static let miniChartHeight: CGFloat = 40
+    static let cardTitleFont: Font = .headline.weight(.semibold)
+    static let bodyFont: Font = .subheadline
+    static let footnoteFont: Font = .caption
+    static let primaryNumberFont: Font = .system(.title, design: .rounded, weight: .bold)
+}
+
 struct DashboardLayout {
     let typeSize: DynamicTypeSize
     var stacked: Bool { typeSize >= .xLarge }
     var metricColumnCount: Int { stacked ? 1 : 2 }
     var waterColumnCount: Int { typeSize.isAccessibilitySize ? 1 : (stacked ? 2 : 3) }
     var metricColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .topLeading), count: metricColumnCount)
+        Array(repeating: GridItem(.flexible(), spacing: HealthDesignTokens.gridSpacing, alignment: .topLeading), count: metricColumnCount)
     }
 }
 
@@ -79,7 +97,7 @@ struct HealthCard<Content: View>: View {
     let inset: CGFloat
     private let content: Content
 
-    init(inset: CGFloat = 22, @ViewBuilder content: () -> Content) {
+    init(inset: CGFloat = HealthDesignTokens.cardInset, @ViewBuilder content: () -> Content) {
         self.inset = inset
         self.content = content()
     }
@@ -88,15 +106,15 @@ struct HealthCard<Content: View>: View {
         content
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(inset)
-            .background(HealthStyle.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .shadow(color: .black.opacity(0.045), radius: 12, y: 5)
+            .background(HealthStyle.surface, in: RoundedRectangle(cornerRadius: HealthDesignTokens.cardCornerRadius, style: .continuous))
+            .shadow(color: .black.opacity(0.045), radius: 8, y: 3)
     }
 }
 
 struct IconBadge: View {
     let symbol: String
     let color: Color
-    var size: CGFloat = 36
+    var size: CGFloat = HealthDesignTokens.iconSize
 
     var body: some View {
         Image(systemName: symbol)
@@ -112,12 +130,13 @@ struct CardHeading: View {
     let title: String
     let symbol: String
     let color: Color
-    var font: Font = .title3.bold()
+    var font: Font = HealthDesignTokens.cardTitleFont
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: HealthDesignTokens.headingSpacing) {
             IconBadge(symbol: symbol, color: color)
-            Text(title).font(font).foregroundStyle(HealthStyle.ink).fixedSize(horizontal: false, vertical: true)
+            Text(title).font(font).foregroundStyle(HealthStyle.ink)
+                .lineLimit(1).minimumScaleFactor(0.8)
         }
     }
 }
@@ -125,8 +144,8 @@ struct CardHeading: View {
 struct ReadingLine: View {
     let value: String
     let unit: String
-    var font: Font = .system(.largeTitle, design: .rounded, weight: .bold)
-    var unitFont: Font = .subheadline.weight(.medium)
+    var font: Font = HealthDesignTokens.primaryNumberFont
+    var unitFont: Font = HealthDesignTokens.footnoteFont.weight(.medium)
     var unitColor: Color = HealthStyle.muted
 
     var body: some View {
@@ -138,15 +157,19 @@ struct ReadingLine: View {
     }
 
     @ViewBuilder private var labels: some View {
-        Text(value).font(font).fixedSize(horizontal: false, vertical: true)
-        if !unit.isEmpty { Text(unit).font(unitFont).foregroundStyle(unitColor).fixedSize(horizontal: false, vertical: true) }
+        Text(value).font(font).lineLimit(1).minimumScaleFactor(0.65)
+            .fixedSize(horizontal: false, vertical: true)
+        if !unit.isEmpty {
+            Text(unit).font(unitFont).foregroundStyle(unitColor).lineLimit(1).minimumScaleFactor(0.65)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
 struct StatusBadge: View {
     let title: String
     let color: Color
-    var font: Font = .subheadline.bold()
+    var font: Font = HealthDesignTokens.bodyFont.bold()
 
     var body: some View {
         Text(title).font(font).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
@@ -193,7 +216,7 @@ struct ProgressTrack: View {
                 }
             }
         }
-        .frame(height: 8)
+        .frame(height: 6)
         .accessibilityHidden(true)
     }
 }
@@ -203,10 +226,10 @@ struct SignalBars: View {
     let color: Color
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 4) {
+        HStack(alignment: .bottom, spacing: 3) {
             ForEach(1...5, id: \.self) { index in
                 Capsule().fill(index <= (filled ?? 0) ? color : HealthStyle.track)
-                    .frame(width: 7, height: CGFloat(6 + index * 5))
+                    .frame(width: 5, height: CGFloat(5 + index * 4))
             }
         }
         .accessibilityHidden(true)

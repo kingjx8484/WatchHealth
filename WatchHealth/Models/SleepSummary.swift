@@ -19,6 +19,14 @@ struct SleepSummary: Identifiable, Sendable {
 
     static let stages: [HKCategoryValueSleepAnalysis] = [.awake, .asleepREM, .asleepCore, .asleepDeep]
 
+    static func clock(_ date: Date, calendar: Calendar, showZone: Bool, seconds: Bool = false) -> String {
+        let time = MetricFormatter.clock(date, calendar: calendar, includingSeconds: seconds)
+        guard showZone else { return time }
+        let offset = calendar.timeZone.secondsFromGMT(for: date) / 60
+        let amount = String(format: "%02ld:%02ld", abs(offset) / 60, abs(offset) % 60)
+        return time + "（UTC\(offset < 0 ? "-" : "+")\(amount)）"
+    }
+
     struct TimelineRow: Identifiable {
         let start: Date
         let end: Date
@@ -36,11 +44,7 @@ struct SleepSummary: Identifiable, Sendable {
 
         private func clock(_ date: Date, seconds: Bool) -> String {
             let prefix = calendar.isDate(firstStart, inSameDayAs: date) ? "" : "次日 "
-            let time = prefix + MetricFormatter.clock(date, calendar: calendar, includingSeconds: seconds)
-            guard showZone else { return time }
-            let offset = calendar.timeZone.secondsFromGMT(for: date) / 60
-            let amount = String(format: "%02ld:%02ld", abs(offset) / 60, abs(offset) % 60)
-            return time + "（UTC\(offset < 0 ? "-" : "+")\(amount)）"
+            return prefix + SleepSummary.clock(date, calendar: calendar, showZone: showZone, seconds: seconds)
         }
 
         var durationLabel: String {

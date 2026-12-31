@@ -44,7 +44,7 @@ struct WatchRecordsView: View {
             WatchRecordFeedback(receiver: receiver)
             Button("选择杯量") { picking = true }
             Button("开始慢呼吸 · 1 分钟") { breathing = true }.tint(.teal)
-                .disabled(receiver.outbox == nil)
+                .disabled(receiver.outbox == nil || receiver.pendingBreathing != nil)
             if receiver.outbox == nil {
                 Button("重试读取记录") { receiver.activate() }
             } else if receiver.outbox?.pending.isEmpty == false {
@@ -73,6 +73,11 @@ private struct WatchRecordFeedback: View {
     @ObservedObject var receiver: WatchSnapshotReceiver
 
     var body: some View {
+        if receiver.pendingBreathing != nil {
+            Text("练习已完成，尚未确认保存。请在退出应用前重试。")
+                .font(.body).fixedSize(horizontal: false, vertical: true)
+            Button("重试保存慢呼吸") { receiver.retryBreathingSave() }
+        }
         if receiver.outbox == nil {
             Text("待同步记录读取失败，暂时无法添加。").font(.caption)
         } else if let pending = receiver.outbox?.pending, let latest = pending.last {
@@ -83,6 +88,10 @@ private struct WatchRecordFeedback: View {
         }
         if let message = receiver.recordMessage {
             Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if let review = receiver.outbox?.reviewMessage {
+            Text(review).font(.body).fixedSize(horizontal: false, vertical: true)
+            Button("已在手机核对") { receiver.confirmReview() }
         }
     }
 }

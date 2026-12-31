@@ -15,6 +15,18 @@ enum WatchSnapshotStore {
         return try? cache.load(at: Date(), legacy: defaults?.data(forKey: WatchSnapshot.key))
     }
 
+    static func complicationTimeline(at now: Date) -> WatchComplicationTimeline {
+        let read = WatchSnapshotRead(at: now) {
+            guard let cache else { throw CocoaError(.fileReadUnknown) }
+            return try cache.bytes(legacy: defaults?.data(forKey: WatchSnapshot.key))
+        }
+        let key = "WatchHealth.complicationReadFailedAt"
+        let previous = UserDefaults.standard.object(forKey: key) as? Date
+        let plan = WatchComplicationTimeline(read: read, at: now, failedSince: previous)
+        if previous != plan.failureStart { UserDefaults.standard.set(plan.failureStart, forKey: key) }
+        return plan
+    }
+
     @MainActor
     static func update(_ data: Data?, current: WatchSnapshot?, at now: Date) throws -> WatchSnapshotCache.Update? {
         guard let cache else { throw CocoaError(.fileNoSuchFile) }

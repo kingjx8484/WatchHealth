@@ -246,7 +246,7 @@ final class TodayCardsTests: XCTestCase {
         }
         XCTAssertEqual(sections(.checking), [.loading("正在检查读取权限…")])
         XCTAssertEqual(sections(.needsRequest), [.connection])
-        XCTAssertEqual(sections(.requested, pending: true), [.connection])
+        XCTAssertEqual(sections(.requested, pending: true), [.accessGuide])
         for access in [HealthAccess.failed, .unavailable, .requested] {
             XCTAssertEqual(sections(access), [.accessGuide])
         }
@@ -309,12 +309,64 @@ final class TodayCardsTests: XCTestCase {
         XCTAssertEqual(suppressed.connectionMessage, failed.connectionMessage)
     }
 
+    func testEmptyReportShowsOnlyCurrentDeliveryFailureEvenWithAllCardsHidden() {
+        let message = "已停止监听，系统投递尚未完全关闭，下拉可重试。"
+        let hidden = TodayCardPreferences(hidden: Set(TodayCard.allCases))
+        func layout(_ view: TodayCards, _ retry: String?, _ preferences: TodayCardPreferences) -> TodayLayout {
+            TodayLayout(cards: view, hasPendingTypes: false, syncMessage: "旧同步提示",
+                        deliveryRetryMessage: retry, preferences: preferences)
+        }
+        let finished = cards(readings())
+        XCTAssertEqual(layout(finished, message, TodayCardPreferences()).sections, [.retry(message), .accessGuide, .quickRecords])
+        XCTAssertEqual(layout(finished, message, hidden).sections, [.retry(message), .accessGuide])
+        XCTAssertEqual(layout(finished, nil, hidden).sections, [.accessGuide])
+        for view in [cards(readings(), access: .checking), cards(readings(), access: .needsRequest),
+                     cards(readings(nil)), cards(readings(), refreshing: true)] {
+            XCTAssertFalse(layout(view, message, hidden).sections.contains(.retry(message)))
+        }
+        var zero = readings()
+        zero.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = quantity(0, .steps)
+        let visible = TodayLayout(cards: cards(zero), hasPendingTypes: false, syncMessage: nil,
+                                  deliveryRetryMessage: message, preferences: hidden)
+        XCTAssertTrue(visible.showsSummary)
+        XCTAssertEqual(visible.sections, [.retry(message)])
+    }
+
+    func testHiddenCardsKeepDeliveryAndReadRetryIndependentDuringPartialAuthorization() throws {
+        let name = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var background = BackgroundPreference(from: defaults)
+        background.setEnabled(true, in: defaults)
+        let pending = HKQuantityTypeIdentifier.stepCount.rawValue
+        let delivery = background.message(access: .requested, retry: .enable, hasSyncFailures: true,
+                                          pendingReadIDs: [pending])
+        XCTAssertTrue(delivery.contains("未能全部启用"))
+        let hidden = TodayCardPreferences(hidden: Set(TodayCard.allCases))
+        var data = readings(Dashboard(failedRecovery: [HealthMetric.sleep.id]))
+        func layout(_ retry: String?) -> TodayLayout {
+            TodayLayout(cards: cards(data), hasPendingTypes: true, syncMessage: "旧同步提示",
+                        deliveryRetryMessage: retry, preferences: hidden)
+        }
+        func guide() -> AuthorizationState {
+            AuthorizationState(access: .requested, readings: data, isRefreshing: false, hasPendingTypes: true)
+        }
+        XCTAssertEqual(layout(delivery).sections, [.retry(delivery), .accessGuide])
+        XCTAssertTrue(guide().showsReadRetry && guide().requestsAuthorization)
+        XCTAssertEqual(layout(nil).sections, [.accessGuide])
+        XCTAssertTrue(guide().showsReadRetry)
+        data.dashboard = Dashboard()
+        XCTAssertFalse(guide().showsReadRetry)
+        XCTAssertTrue(guide().showsManagement && guide().requestsAuthorization)
+        XCTAssertEqual(layout(delivery).sections, [.retry(delivery), .accessGuide])
+    }
+
     func testFirstRequestHasOneConnectionCardBeforeLocalActions() {
         for access in [HealthAccess.needsRequest, .requested] {
             let view = cards(readings(), access: access, counts: CheckIns(cups: 1, breaths: 2))
             let layout = TodayLayout(cards: view, hasPendingTypes: access == .requested, syncMessage: "旧同步提示")
             XCTAssertFalse(layout.showsSummary)
-            XCTAssertEqual(layout.sections, [.connection, .quickRecords])
+            XCTAssertEqual(layout.sections, access == .requested ? [.accessGuide, .quickRecords] : [.connection, .quickRecords])
             XCTAssertEqual(layout.connectionMessage, "读取你允许的记录，用于展示恢复和活动。喝水、慢呼吸可直接使用。")
         }
         XCTAssertEqual(TodayLayout.connectionTitle, "连接健康数据")
@@ -593,6 +645,91 @@ final class TodayCardsTests: XCTestCase {
         XCTAssertTrue(state().connected)
         XCTAssertEqual(state().readableCount, 1)
         XCTAssertTrue(state().message.contains("部分查询失败"))
+    }
+
+    func testPartialAccessKeepsManagementAndDistinguishesEmptyFailedAndRealZero() {
+        let step = HKQuantityTypeIdentifier.stepCount.rawValue
+        var data = readings()
+        func state(_ access: HealthAccess = .requested) -> AuthorizationState {
+            AuthorizationState(access: access, readings: data, isRefreshing: false, hasPendingTypes: true)
+        }
+        data.snapshots[step] = MetricSnapshot(latest: .empty, today: .empty)
+        XCTAssertTrue(state().message.contains("未读到记录"))
+        XCTAssertFalse(state().message.contains("仍可读取"))
+        XCTAssertTrue(state().showsManagement && state().requestsAuthorization)
+        data.snapshots[step] = MetricSnapshot(latest: .empty, today: .failed)
+        XCTAssertTrue(state().message.contains("查询失败"))
+        XCTAssertFalse(state().message.contains("未读到记录"))
+        XCTAssertTrue(state().showsManagement && state().requestsAuthorization)
+        data.snapshots[step] = quantity(0, .steps)
+        XCTAssertTrue(state().message.contains("读到 1 种"))
+        XCTAssertTrue(state().showsManagement && state().requestsAuthorization)
+        XCTAssertFalse(state(.needsRequest).showsManagement)
+        XCTAssertTrue(state(.needsRequest).requestsAuthorization)
+        XCTAssertFalse(state(.unavailable).showsManagement || state(.unavailable).canRequest)
+    }
+
+    func testAuthorizationAcknowledgesSummaryWithoutInventingReadableTypeCounts() throws {
+        let dashboard = try XCTUnwrap(populated().dashboard)
+        for report in [Dashboard(recovery: dashboard.recovery), Dashboard(history: dashboard.history)] {
+            var data = readings(report)
+            func state(pending: Bool, access: HealthAccess = .requested) -> AuthorizationState {
+                AuthorizationState(access: access, readings: data, isRefreshing: false, hasPendingTypes: pending)
+            }
+            XCTAssertEqual(data.readableCount, 0)
+            XCTAssertTrue(data.hasReadableContent)
+            for pending in [true, false] {
+                let guide = state(pending: pending)
+                XCTAssertTrue(guide.connected && guide.showsManagement)
+                XCTAssertEqual(guide.requestsAuthorization, pending)
+                XCTAssertTrue(guide.message.contains("读到健康摘要"))
+                XCTAssertFalse(guide.message.contains("未读到记录") || guide.message.contains("0 种"))
+            }
+            data.snapshots[HealthMetric.sleep.id] = MetricSnapshot(latest: .failed, today: .empty)
+            let partial = state(pending: true)
+            XCTAssertTrue(partial.message.contains("读到健康摘要") && partial.message.contains("查询失败"))
+            XCTAssertTrue(partial.showsReadRetry && partial.requestsAuthorization)
+            XCTAssertFalse(state(pending: true, access: .unavailable).connected)
+            data.prepare(for: day, access: .requested)
+            XCTAssertFalse(state(pending: true).connected)
+        }
+    }
+
+    func testSummaryOnlyGuideRecoversFromFailedSnapshotToRealZeroWithoutRequestingAccess() throws {
+        let report = try XCTUnwrap(populated().dashboard)
+        var data = readings(Dashboard(history: report.history))
+        let step = HKQuantityTypeIdentifier.stepCount.rawValue
+        func state() -> AuthorizationState {
+            AuthorizationState(access: .requested, readings: data, isRefreshing: false, hasPendingTypes: false)
+        }
+        XCTAssertEqual(state().status, "已读到摘要")
+        XCTAssertTrue(state().needsGuide && state().showsManagement)
+        data.snapshots[step] = MetricSnapshot(latest: .empty, today: .failed)
+        let failure = state()
+        XCTAssertEqual(failure.status, "部分读取失败")
+        XCTAssertTrue(failure.showsReadRetry)
+        XCTAssertFalse(failure.requestsAuthorization || failure.message.contains("下拉"))
+        data.snapshots[step] = quantity(0, .steps)
+        let recovered = state()
+        XCTAssertEqual(recovered.readableCount, 1)
+        XCTAssertEqual(recovered.status, "已连接")
+        XCTAssertFalse(recovered.showsReadRetry || recovered.needsGuide || recovered.hasSummaryOnly)
+        XCTAssertTrue(recovered.message.contains("读到 1 种"))
+        XCTAssertEqual(cards(data).habits.steps.value, 0)
+    }
+
+    func testReadRetryIsSeparateFromRequestAndDisappearsAfterSuccessfulRead() {
+        var data = readings(Dashboard(failedRecovery: [HealthMetric.sleep.id]))
+        func state(_ refreshing: Bool = false) -> AuthorizationState {
+            AuthorizationState(access: .requested, readings: data, isRefreshing: refreshing, hasPendingTypes: true)
+        }
+        XCTAssertTrue(state().showsReadRetry)
+        XCTAssertTrue(state().requestsAuthorization)
+        XCTAssertFalse(state().message.contains("下拉"))
+        XCTAssertFalse(state(true).showsReadRetry)
+        data.dashboard = Dashboard()
+        XCTAssertFalse(state().showsReadRetry)
+        XCTAssertTrue(state().requestsAuthorization)
     }
 
     func testMixedPendingAndFailedReadDoesNotHideRetryBehindFirstConnection() {

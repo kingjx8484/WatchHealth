@@ -27,7 +27,7 @@ private struct RecoveryProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<Entry>) -> Void) {
-        let plan = WatchComplicationTimeline(snapshot: WatchSnapshotStore.load(), at: Date())
+        let plan = WatchSnapshotStore.complicationTimeline(at: Date())
         let policy = plan.nextReload.map { TimelineReloadPolicy.after($0) } ?? .never
         completion(Timeline<Entry>(entries: plan.entries, policy: policy))
     }
@@ -126,7 +126,11 @@ private struct RecoveryComplicationView: View {
                 compactReading
                 if let clock = entry.clockText { Text(clock) }
             }.fixedSize()
-            compactReading.minimumScaleFactor(0.55)
+            if entry.readings?.compact != nil {
+                compactReading.lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            } else {
+                compactReading.minimumScaleFactor(0.55)
+            }
         }
         .font(.caption).monospacedDigit().lineLimit(1)
     }

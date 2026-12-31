@@ -34,8 +34,9 @@ struct SleepStagesCard: View {
                 CardHeading(title: "睡眠阶段", symbol: "bed.double.fill", color: HealthStyle.purple)
                 if mode == .nap, stages.sessions.count > 1 {
                     ForEach(stages.sessions, id: \.start) { session in
+                        let times = SleepStages.clocks(in: session, calendar: .current)
                         CardRow {
-                            Text("\(MetricFormatter.clock(session.start)) → \(MetricFormatter.clock(session.end))")
+                            Text("\(times.start) → \(times.end)")
                                 .fixedSize(horizontal: false, vertical: true)
                         } trailing: {
                             Text("小憩时段")
@@ -50,6 +51,9 @@ struct SleepStagesCard: View {
                     }
                 } else {
                     SleepLanes(stages: stages)
+                }
+                if let note = stages.laneClockNote(calendar: .current) {
+                    Text(note).font(.body).foregroundStyle(HealthStyle.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 DisclosureGroup("分段明细", isExpanded: $expanded) {
                     if expanded {
@@ -176,6 +180,7 @@ private struct SleepLanes: View {
                 }
                 .frame(height: rowHeight * CGFloat(stages.portions.count)).clipped()
                 Canvas { context, size in
+                    guard stages.laneClockNote(calendar: .current) == nil else { return }
                     for index in stages.tickLabelIndices(width: size.width, labelWidth: tickWidth) {
                         guard let offset = stages.tickOffset(index, width: size.width) else { continue }
                         let anchor: UnitPoint = index == 0 ? .leading : (index == stages.ticks.count - 1 ? .trailing : .center)

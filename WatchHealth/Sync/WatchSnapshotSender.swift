@@ -49,11 +49,12 @@ enum WatchPublication: Equatable {
 enum WatchWaterPublication: Equatable {
     case skip, wait(TimeInterval), send(WatchWaterBalance)
 
-    init(_ balance: WatchWaterBalance, after previous: WatchWaterBalance?, calendar: Calendar = .current) {
+    init(_ balance: WatchWaterBalance, after previous: WatchWaterBalance?, calendar: Calendar = .current,
+         restoringOrder: Bool = false) {
         let now = balance.updatedAt
         guard balance.isCurrent(at: now, calendar: calendar) else { self = .skip; return }
         if let previous, previous.isValid(at: now) {
-            if balance.matches(previous, calendar: calendar) { self = .skip; return }
+            if !restoringOrder && balance.matches(previous, calendar: calendar) { self = .skip; return }
             if previous.updatedAt >= now { self = .wait(previous.updatedAt.timeIntervalSince(now)); return }
         }
         self = .send(balance)
@@ -72,11 +73,14 @@ struct WatchPublicationQueue {
     private var submitted = false
     private var failures = 0
     private var sequence: UInt64 = 0
+    private var recoveryDate: Date?
+    private var recoveryHealth: WatchSnapshot?
+    private var recoveryWater: WatchWaterBalance?
     private(set) var scheduled: Wake?
     var needsWater = false
     var hasRequest: Bool { latest != nil || needsWater }
 
-    mutating func replace(_ snapshot: WatchSnapshot?, resetRefresh: Bool = false) {
+    mutating func replace(_ snapshot: WatchSnapshot?, resetRefresh: Bool = false, preservingOrder: Bool = false) {
         latest = snapshot
         baseline = nil
         planned = false
@@ -84,6 +88,11 @@ struct WatchPublicationQueue {
         failures = 0
         needsWater = false
         if resetRefresh { submitted = false }
+        if resetRefresh && !preservingOrder {
+            recoveryDate = nil
+            recoveryHealth = nil
+            recoveryWater = nil
+        }
     }
 
     mutating func didSubmit() {
@@ -91,11 +100,75 @@ struct WatchPublicationQueue {
         replace(nil)
     }
 
+    static func contextSnapshot(_ data: Data?) -> WatchSnapshot? {
+        guard let data, let raw = try? JSONDecoder().decode(WatchSnapshot.self, from: data) else { return nil }
+        return WatchSnapshot.decode(data, at: raw.updatedAt)
+    }
+
+    mutating func finish(_ plan: WatchPublication, replacing previous: WatchSnapshot?,
+                         water: WatchWaterPublication, replacingWater oldWater: WatchWaterBalance?, at now: Date,
+                         calendar: Calendar = .current) -> Wake? {
+        func barrier(_ stamp: Date?) -> Date? {
+            guard let stamp else { return nil }
+            let lead = stamp.timeIntervalSince(now)
+            return lead > 300 && lead <= 600 ? stamp : nil
+        }
+        var health: WatchSnapshot?
+        var balance: WatchWaterBalance?
+        var limits: [Date] = []
+        let remaining: Date? = recoveryDate.flatMap { (0.0...600.0).contains($0.timeIntervalSince(now)) ? $0 : nil }
+        let healthLimit = previous == recoveryHealth && previous?.isCurrent(at: now, calendar: calendar) == true ? remaining : nil
+        let waterLimit = oldWater == recoveryWater && oldWater?.isCurrent(at: now, calendar: calendar) == true ? remaining : nil
+        if case .send(let sent) = plan {
+            submitted = true
+            if let limit = barrier(previous?.updatedAt) ?? healthLimit {
+                health = sent
+                limits.append(limit)
+            }
+        }
+        if case .send(let sent) = water, let limit = barrier(oldWater?.updatedAt) ?? waterLimit {
+            balance = sent
+            limits.append(limit)
+        } else if let waterLimit {
+            balance = oldWater
+            limits.append(waterLimit)
+        }
+        if case .wait(let interval) = water { limits.append(now.addingTimeInterval(interval)) }
+        replace(health)
+        let needsWake = !limits.isEmpty
+        let awaitingRefresh = plan == .skip && healthLimit != nil
+        if awaitingRefresh, let healthLimit { limits.append(healthLimit) }
+        recoveryDate = limits.max()
+        recoveryHealth = awaitingRefresh ? previous : health
+        recoveryWater = balance
+        guard needsWake, let limit = recoveryDate else { return nil }
+        baseline = health
+        planned = health != nil
+        needsWater = true
+        return schedule(after: limit.timeIntervalSince(now) + 0.1)
+    }
+
+    func shouldRestoreWater(_ previous: WatchWaterBalance?, at now: Date, calendar: Calendar = .current) -> Bool {
+        guard let recoveryWater, let recoveryDate, now > recoveryDate, previous == recoveryWater else { return false }
+        return recoveryWater.isCurrent(at: now, calendar: calendar)
+    }
+
     mutating func next(after previous: WatchSnapshot?, at now: Date, calendar: Calendar = .current) -> WatchPublication {
         guard scheduled == nil, let latest else { return .skip }
         if planned && baseline != previous {
             self.latest = nil
             return .skip
+        }
+        if let recoveryDate, let recoveryHealth, recoveryHealth == previous {
+            guard latest.isCurrent(at: now, calendar: calendar) else { self.latest = nil; return .skip }
+            let delay = recoveryDate.timeIntervalSince(now)
+            if delay > 600, planned { self.latest = nil; return .skip }
+            if delay <= 600, recoveryHealth.isCurrent(at: now, calendar: calendar) {
+                planned = true
+                baseline = previous
+                if delay < 0 { return .send(latest.published(at: now)) }
+                if latest.hasSameContent(as: recoveryHealth) { return .wait(delay) }
+            }
         }
         let plan = WatchPublication(latest, after: previous, observer: submitted, at: now, calendar: calendar)
         if plan == .skip { self.latest = nil }
@@ -169,14 +242,14 @@ final class WatchSnapshotSender: NSObject, WCSessionDelegate {
         sendLatest()
     }
 
-    private func waterUpdate(in context: [String: Any], at now: Date) -> WatchWaterPublication {
-        guard let log, let goals, let value = log.previewCounts(at: now)?.water(using: goals.values).value,
+    private func waterUpdate(after previous: WatchWaterBalance?, at now: Date) -> WatchWaterPublication {
+        let calendar = Calendar.current
+        guard let log, let goals, let value = log.previewCounts(at: now, timeZone: calendar.timeZone)?.water(using: goals.values).value,
               let amount = Int(exactly: value) else { return .skip }
-        let balance = WatchWaterBalance(amount: amount, goal: goals[.water], updatedAt: now)
-        let previous = (context[WatchWaterBalance.key] as? Data).flatMap {
-            try? JSONDecoder().decode(WatchWaterBalance.self, from: $0)
-        }
-        return WatchWaterPublication(balance, after: previous)
+        let balance = WatchWaterBalance(amount: amount, goal: goals[.water], updatedAt: now,
+                                        reportingDay: WatchReportingDay.key(at: now, timeZone: calendar.timeZone))
+        return WatchWaterPublication(balance, after: previous, calendar: calendar,
+                                     restoringOrder: queue.shouldRestoreWater(previous, at: now, calendar: calendar))
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
@@ -197,10 +270,10 @@ final class WatchSnapshotSender: NSObject, WCSessionDelegate {
         }
     }
 
-    func invalidate(resetRefresh: Bool = false) {
+    func invalidate(resetRefresh: Bool = false, preservingOrder: Bool = false) {
         delayed?.cancel()
         delayed = nil
-        queue.replace(nil, resetRefresh: resetRefresh)
+        queue.replace(nil, resetRefresh: resetRefresh, preservingOrder: preservingOrder)
     }
 
     func send(_ snapshot: WatchSnapshot) {
@@ -228,7 +301,7 @@ final class WatchSnapshotSender: NSObject, WCSessionDelegate {
         guard session.isPaired, session.isWatchAppInstalled else { return }
         let now = Date()
         var context = session.applicationContext
-        let previous = (context[WatchSnapshot.key] as? Data).flatMap { WatchSnapshot.decode($0, at: now) }
+        let previous = WatchPublicationQueue.contextSnapshot(context[WatchSnapshot.key] as? Data)
         let plan = queue.next(after: previous, at: now)
         if case .wait(let interval) = plan {
             schedule(queue.schedule(after: interval + 0.1))
@@ -240,7 +313,10 @@ final class WatchSnapshotSender: NSObject, WCSessionDelegate {
             context[WatchSnapshot.key] = data
             changed = true
         }
-        let water = waterUpdate(in: context, at: now)
+        let oldWater = (context[WatchWaterBalance.key] as? Data).flatMap {
+            try? JSONDecoder().decode(WatchWaterBalance.self, from: $0)
+        }
+        let water = waterUpdate(after: oldWater, at: now)
         if case .send(let balance) = water, let data = try? JSONEncoder().encode(balance) {
             context[WatchWaterBalance.key] = data
             queue.needsWater = true
@@ -253,13 +329,8 @@ final class WatchSnapshotSender: NSObject, WCSessionDelegate {
                 schedule(queue.retry(recoverable: WatchPublicationQueue.isRecoverable(error), at: now))
                 return
             }
-            if case .send = plan { queue.didSubmit() }
         }
-        invalidate()
-        if case .wait(let interval) = water {
-            queue.needsWater = true
-            schedule(queue.schedule(after: interval + 0.1))
-        }
+        schedule(queue.finish(plan, replacing: previous, water: water, replacingWater: oldWater, at: now))
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState,

@@ -138,6 +138,124 @@ final class WatchRecordTests: XCTestCase {
     }
 
     @MainActor
+    func testExactReplayAfterSevenDaysKeepsReceiptWithoutWritingOrUndoingRemoval() async throws {
+        let name = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let key = CheckIns.dayKey(at: now, timeZone: zone) + ".records"
+        let log = DailyLog(defaults: defaults, now: now, timeZone: zone)
+        let event = drink(250)
+        let original = try XCTUnwrap(log.receive(event, at: now))
+        XCTAssertTrue(original.accepted)
+        let stored = try XCTUnwrap(defaults.data(forKey: key))
+        let deadline = now.addingTimeInterval(604800)
+        let late = deadline.addingTimeInterval(1)
+        let restored = DailyLog(defaults: defaults, now: late, timeZone: zone)
+        let replay = try XCTUnwrap(WatchCheckIn.decode(try JSONEncoder().encode(event)))
+        for instant in [deadline, late] {
+            XCTAssertEqual(restored.receive(replay, at: instant), original)
+            XCTAssertEqual(restored.previewCounts(at: now, timeZone: zone)?.water().value, 250)
+            XCTAssertEqual(defaults.data(forKey: key), stored)
+        }
+        XCTAssertEqual(restored.counts?.cups, 0)
+        XCTAssertTrue(restored.record(at: now, timeZone: zone) { $0.undoDrink() })
+        let afterUndo = DailyLog(defaults: defaults, now: now, timeZone: zone)
+        XCTAssertEqual(afterUndo.receive(replay, at: late), original)
+        XCTAssertEqual(afterUndo.counts?.water().value, 0)
+        XCTAssertEqual(afterUndo.receive(drink(250), at: late)?.accepted, false)
+        XCTAssertEqual(afterUndo.receive(drink(251), at: late)?.accepted, false)
+        XCTAssertEqual(afterUndo.counts?.cups, 0)
+    }
+
+    @MainActor
+    func testExpiredReplayRequiresCompleteMatchingPayloadAndReadableDay() async throws {
+        let name = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let key = CheckIns.dayKey(at: now, timeZone: zone) + ".records"
+        let event = drink(250)
+        let log = DailyLog(defaults: defaults, now: now, timeZone: zone)
+        XCTAssertEqual(log.receive(event, at: now)?.accepted, true)
+        let late = now.addingTimeInterval(604801)
+        var changed = event
+        changed.milliliters = 350
+        let breath = WatchCheckIn(eventID: event.eventID, kind: .breathing, occurredAt: now, timeZoneID: "GMT", activeSeconds: 60)
+        for conflict in [changed, breath] {
+            XCTAssertNil(log.receive(conflict, at: late))
+        }
+        XCTAssertEqual(log.counts?.water().value, 250)
+        XCTAssertEqual(log.counts?.breaths, 0)
+        let data = try XCTUnwrap(defaults.data(forKey: key))
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        fields.removeValue(forKey: "receivedEvents")
+        let legacy = try JSONSerialization.data(withJSONObject: fields)
+        defaults.set(legacy, forKey: key)
+        let restored = DailyLog(defaults: defaults, now: now, timeZone: zone)
+        XCTAssertEqual(restored.counts?.water().value, 250)
+        XCTAssertNil(restored.receive(event, at: late))
+        XCTAssertEqual(defaults.data(forKey: key), legacy)
+        let corrupt = Data([1, 2, 3])
+        defaults.set(corrupt, forKey: key)
+        XCTAssertNil(restored.receive(event, at: late))
+        XCTAssertNil(restored.counts)
+        XCTAssertEqual(defaults.data(forKey: key), corrupt)
+    }
+
+    @MainActor
+    func testSameDayConflictsNeverAcknowledgeOrReplaceAnOriginalAfterUndo() async throws {
+        let name = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let log = DailyLog(defaults: defaults, now: now, timeZone: zone)
+        let original = drink(250)
+        let other = drink(250)
+        let receipt = try XCTUnwrap(log.receive(original, at: now))
+        XCTAssertTrue(receipt.accepted)
+        XCTAssertEqual(log.receive(other, at: now), WatchReceipt(eventID: other.eventID, accepted: true))
+        XCTAssertEqual(log.counts?.water().value, 500)
+        XCTAssertTrue(log.record(at: now, timeZone: zone) { $0.undoDrink() })
+        let restored = DailyLog(defaults: defaults, now: now, timeZone: zone)
+        let key = CheckIns.dayKey(at: now, timeZone: zone)
+        let saved = try XCTUnwrap(defaults.data(forKey: key + ".records"))
+        let conflicts = [
+            WatchCheckIn(eventID: original.eventID, kind: .water, occurredAt: now, timeZoneID: "GMT", milliliters: 350),
+            WatchCheckIn(eventID: original.eventID, kind: .water, occurredAt: now.addingTimeInterval(-1),
+                         timeZoneID: "GMT", milliliters: 250),
+            WatchCheckIn(eventID: original.eventID, kind: .water, occurredAt: now, timeZoneID: "Asia/Shanghai", milliliters: 250),
+            WatchCheckIn(eventID: original.eventID, kind: .breathing, occurredAt: now, timeZoneID: "GMT", activeSeconds: 60)
+        ]
+        for conflict in conflicts {
+            let local = try XCTUnwrap(conflict.validatedZone(at: now))
+            XCTAssertEqual(CheckIns.dayKey(at: conflict.occurredAt, timeZone: local), key)
+            XCTAssertNil(restored.receive(conflict, at: now))
+        }
+        XCTAssertEqual(restored.receive(original, at: now), receipt)
+        XCTAssertEqual(restored.receive(other, at: now)?.accepted, true)
+        XCTAssertEqual(defaults.data(forKey: key + ".records"), saved)
+        XCTAssertEqual(restored.counts?.water().value, 250)
+        XCTAssertEqual(restored.counts?.breaths, 0)
+    }
+
+    func testStoredEventIndexRejectsOrphansDuplicatesAndInvalidPayloads() throws {
+        let event = drink(200)
+        var entries = CheckIns()
+        XCTAssertTrue(entries.merge(event, at: now))
+        let saved = try JSONEncoder().encode(entries)
+        XCTAssertEqual(CheckIns.decode(saved), entries)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        var invalid = event
+        invalid.milliliters = 201
+        for records in [[drink(200)], [event, event], [invalid]] {
+            fields["receivedEvents"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(records))
+            let data = try JSONSerialization.data(withJSONObject: fields)
+            XCTAssertNil(CheckIns.decode(data))
+        }
+    }
+
+    @MainActor
     func testLateRecordUsesEventTimeZoneAndNeverSwitchesLoadedDay() async throws {
         let name = "WatchHealthTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
@@ -246,6 +364,58 @@ final class WatchRecordTests: XCTestCase {
         XCTAssertNil(restored.receive(WatchReceipt(eventID: UUID(), accepted: true)))
         XCTAssertEqual(restored.receive(WatchReceipt(eventID: event.eventID, accepted: true)), event)
         XCTAssertTrue(restored.pending.isEmpty)
+    }
+
+    func testExpiredReviewSurvivesAnotherReceiptNewRecordAndRestartUntilConfirmed() throws {
+        for accepted in [false, true] {
+            for delay in [0.0, 1] {
+                var queue = WatchOutbox()
+                let old = drink(100, offset: -604800)
+                let fresh = drink(250)
+                XCTAssertTrue(queue.enqueue(old, at: now))
+                XCTAssertTrue(queue.enqueue(fresh, at: now))
+                XCTAssertEqual(queue.transfers(at: now, outstanding: []).count, 2)
+                let instant = now.addingTimeInterval(delay)
+                var draft = queue
+                XCTAssertEqual(draft.removeExpired(at: instant), delay == 0 ? 0 : 1)
+                XCTAssertEqual(draft.receive(WatchReceipt(eventID: fresh.eventID, accepted: accepted)), fresh)
+                XCTAssertNil(queue.reviewMessage)
+                XCTAssertEqual(queue.pending.count, 2)
+                let expected: String? = delay == 0 ? nil : "有 1 笔超过 7 天未确认，请在手机核对。"
+                XCTAssertEqual(draft.reviewMessage, expected)
+                XCTAssertTrue(draft.enqueue(drink(350), at: instant))
+                var restored = try XCTUnwrap(WatchOutbox.restore(from: try JSONEncoder().encode(draft)))
+                XCTAssertEqual(restored.removeExpired(at: instant), 0)
+                XCTAssertEqual(restored.reviewMessage, expected)
+                XCTAssertEqual(restored.pending.count, delay == 0 ? 2 : 1)
+                restored.confirmReview()
+                let saved = try XCTUnwrap(WatchOutbox.restore(from: try JSONEncoder().encode(restored)))
+                XCTAssertNil(saved.reviewMessage)
+                XCTAssertEqual(saved.pending, draft.pending)
+            }
+        }
+    }
+
+    func testReviewAccumulatesAcrossExpiryPassesAndConfirmationDoesNotRemoveLiveRecords() throws {
+        let first = drink(100, offset: -WatchCheckIn.lifetime)
+        let second = drink(200, offset: 1 - WatchCheckIn.lifetime)
+        let fresh = drink(350)
+        var queue = WatchOutbox()
+        for event in [first, second, fresh] { XCTAssertTrue(queue.enqueue(event, at: now)) }
+        XCTAssertEqual(queue.transfers(at: now, outstanding: []).count, 3)
+        XCTAssertEqual(queue.removeExpired(at: now.addingTimeInterval(1)), 1)
+        XCTAssertEqual(queue.pending.map(\.event), [second, fresh])
+        var restored = try XCTUnwrap(WatchOutbox.restore(from: try JSONEncoder().encode(queue)))
+        let later = now.addingTimeInterval(2)
+        XCTAssertEqual(restored.removeExpired(at: later), 1)
+        XCTAssertEqual(restored.removeExpired(at: later), 0)
+        XCTAssertNil(restored.receive(WatchReceipt(eventID: first.eventID, accepted: true)))
+        XCTAssertEqual(restored.reviewMessage, "有 2 笔超过 7 天未确认，请在手机核对。")
+        restored.confirmReview()
+        XCTAssertNil(restored.reviewMessage)
+        XCTAssertEqual(restored.pending.map(\.event), [fresh])
+        XCTAssertEqual(restored.removeExpired(at: now.addingTimeInterval(WatchCheckIn.lifetime + 1)), 1)
+        XCTAssertEqual(restored.reviewMessage, "有 1 笔超过 7 天未确认，请在手机核对。")
     }
 
     func testOutboxRetiresOnlyExpiredOrExplicitlyRejectedEvents() {
@@ -582,6 +752,64 @@ final class WatchRecordTests: XCTestCase {
         XCTAssertEqual(restored.transfers(at: later, outstanding: [], reachable: true).map(\.event), [fresh])
     }
 
+    func testBreathingFirstSaveRetryReusesCompletionAndReconcilesUncertainWrite() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        var practice = BreathingSession()
+        practice.setActive(true, at: 10)
+        XCTAssertNil(practice.completedCheckIn(at: 69.99, now: now, timeZone: zone))
+        let event = try XCTUnwrap(practice.completedCheckIn(at: 70, now: now, timeZone: zone))
+        let before = WatchOutbox()
+        var persisted = before
+        XCTAssertNil(before.savingBreathing(event, at: now, stored: before) { _ in false })
+        XCTAssertNil(before.savingBreathing(event, at: now, stored: before) { draft in
+            persisted = draft
+            return false
+        })
+        XCTAssertNil(before.savingBreathing(event, at: now, stored: nil) { _ in XCTFail("不能覆盖不可读队列"); return true })
+        let later = now.addingTimeInterval(90)
+        let restored = WatchOutbox.restore(from: try JSONEncoder().encode(persisted))
+        let verified = try XCTUnwrap(before.savingBreathing(event, at: later, stored: restored) { _ in
+            XCTFail("已保存的原事件不应再次入队")
+            return false
+        })
+        XCTAssertEqual(verified.pending.map(\.event), [event])
+        XCTAssertEqual(verified.pending.first?.event.occurredAt, now)
+        XCTAssertEqual(verified.pending.first?.event.timeZoneID, zone.identifier)
+        XCTAssertNil(practice.completedCheckIn(at: 160, now: later, timeZone: .current))
+        var saved = try XCTUnwrap(before.savingBreathing(event, at: later, stored: before) { _ in true })
+        XCTAssertEqual(saved, verified)
+        XCTAssertEqual(saved.transfers(at: later, outstanding: []).first?.event, event)
+        XCTAssertTrue(saved.finishTransfer(event.eventID, attemptedAt: later, success: false))
+        XCTAssertEqual(saved.pending.first?.delivery, .failed)
+        XCTAssertEqual(saved.savingBreathing(event, at: later, stored: saved) { _ in false }, saved)
+    }
+
+    func testBreathingRetryRefusesConflictingOrNewerStorageAndKeepsTheCompletionTime() throws {
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var practice = BreathingSession()
+        practice.setActive(true, at: 20)
+        let event = try XCTUnwrap(practice.completedCheckIn(at: 80.5, now: now, timeZone: zone))
+        XCTAssertEqual(event.occurredAt, now.addingTimeInterval(-0.5))
+        let before = WatchOutbox()
+        let changed = WatchCheckIn(eventID: event.eventID, kind: .breathing, occurredAt: now,
+                                   timeZoneID: zone.identifier, activeSeconds: 60)
+        let water = drink(250)
+        for existing in [changed, water] {
+            var stored = before
+            XCTAssertTrue(stored.enqueue(existing, at: now))
+            XCTAssertNil(before.savingBreathing(event, at: now, stored: stored) { _ in
+                XCTFail("不能用旧队列覆盖另一次保存")
+                return true
+            })
+        }
+        var current = before
+        XCTAssertTrue(current.enqueue(water, at: now))
+        let later = now.addingTimeInterval(90)
+        let saved = try XCTUnwrap(current.savingBreathing(event, at: later, stored: current) { _ in true })
+        XCTAssertEqual(saved.pending.map(\.event), [water, event])
+        XCTAssertNil(practice.completedCheckIn(at: 170.5, now: later, timeZone: zone))
+    }
+
     func testWatchBreathingOnlyBuildsOnePayloadAtActiveMinuteBoundary() throws {
         let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         var practice = BreathingSession()
@@ -600,6 +828,43 @@ final class WatchRecordTests: XCTestCase {
         XCTAssertEqual(event.occurredAt, completion)
         XCTAssertEqual(event.title, "慢呼吸 1 分钟")
         XCTAssertEqual(WatchCheckIn.decode(try JSONEncoder().encode(event)), event)
+    }
+
+    @MainActor
+    func testDelayedBreathingCallbackCreditsFirstActiveMinuteAcrossMidnightOnce() async throws {
+        let name = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let midnight = Date(timeIntervalSince1970: 86400)
+        let log = DailyLog(defaults: defaults, now: midnight, timeZone: zone)
+        let callback = midnight.addingTimeInterval(0.05)
+        var session = BreathingSession()
+        session.setActive(true, at: 0)
+        XCTAssertNil(session.completedCheckIn(at: 59.9, now: midnight.addingTimeInterval(-0.2), timeZone: zone))
+        let event = try XCTUnwrap(session.completedCheckIn(at: 60.15, now: callback, timeZone: zone))
+        XCTAssertEqual(event.occurredAt.timeIntervalSince(midnight), -0.1, accuracy: 0.000001)
+        XCTAssertNil(session.completedCheckIn(at: 61, now: callback, timeZone: zone))
+        for _ in 0..<2 { XCTAssertEqual(log.receive(event, at: callback)?.accepted, true) }
+        XCTAssertEqual(log.previewCounts(at: midnight.addingTimeInterval(-1), timeZone: zone)?.breaths, 1)
+        XCTAssertEqual(log.counts?.breaths, 0)
+    }
+
+    func testBreathingPauseFreezesMidnightThresholdAndExcludesInactiveTime() throws {
+        let midnight = Date(timeIntervalSince1970: 86400)
+        var exact = BreathingSession()
+        exact.setActive(true, at: 5)
+        exact.setActive(false, at: 65.25)
+        exact.setActive(true, at: 90)
+        XCTAssertEqual(exact.completionDate(at: 95, now: midnight.addingTimeInterval(30)), midnight)
+        var paused = BreathingSession()
+        paused.setActive(true, at: 0)
+        paused.setActive(false, at: 30)
+        XCTAssertNil(paused.completionDate(at: 90, now: midnight))
+        paused.setActive(true, at: 90)
+        XCTAssertNil(paused.completionDate(at: 119.99, now: midnight.addingTimeInterval(29.99)))
+        XCTAssertEqual(paused.completionDate(at: 120.25, now: midnight.addingTimeInterval(30.25)),
+                       midnight.addingTimeInterval(30))
     }
 
     @MainActor

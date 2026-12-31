@@ -172,8 +172,11 @@ final class HomeModel {
 
     var syncMessage: String? {
         if hasSyncFailures { return "部分指标未能同步，请解锁设备后下拉重试。" }
-        if deliveryUnavailable && !updatingDelivery { return backgroundMessage }
         return nil
+    }
+
+    var deliveryRetryMessage: String? {
+        deliveryUnavailable && !updatingDelivery ? backgroundMessage : nil
     }
 
     var backgroundMessage: String {
@@ -335,11 +338,11 @@ final class HomeModel {
 
     func suspendReadings() {
         passiveAccess.cancel()
-        invalidateReadings()
+        invalidateReadings(preservingWatchOrder: false)
         refreshes.cancel()
     }
 
-    private func invalidateReadings() {
+    private func invalidateReadings(preservingWatchOrder: Bool) {
         maintenance?.cancel()
         maintenance = nil
         for (identifier, work) in pending where !signals.hasObserver(identifier) { work.cancel() }
@@ -347,7 +350,7 @@ final class HomeModel {
         generation += 1
         watchDependencies?.cancel()
         watchDependencies = nil
-        watchSender.invalidate(resetRefresh: true)
+        watchSender.invalidate(resetRefresh: true, preservingOrder: preservingWatchOrder)
         foregroundMetricsReady = false
         watchGate = WatchSnapshotGate()
         readings = TodayReadings()
@@ -357,7 +360,7 @@ final class HomeModel {
     func refresh(requestAccess: Bool = false) async {
         guard !Task.isCancelled else { return }
         if requestAccess { passiveAccess.cancel() }
-        invalidateReadings()
+        invalidateReadings(preservingWatchOrder: true)
         log.load(at: Date())
         publishWater()
         guard let manager else {

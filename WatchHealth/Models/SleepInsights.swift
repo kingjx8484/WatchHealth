@@ -242,6 +242,20 @@ struct SleepStages: Sendable {
 
     var startLabel: String { summary.clippedStart ? "统计起点" : "入睡" }
     var endLabel: String { summary.clippedEnd || summary.isOngoing ? "截至" : "醒来" }
+
+    static func clocks(in interval: DateInterval, calendar: Calendar) -> (start: String, end: String) {
+        let zone = calendar.timeZone
+        let changes = zone.secondsFromGMT(for: interval.start) != zone.secondsFromGMT(for: interval.end)
+        return (SleepSummary.clock(interval.start, calendar: calendar, showZone: changes),
+                SleepSummary.clock(interval.end, calendar: calendar, showZone: changes))
+    }
+
+    func laneClockNote(calendar: Calendar) -> String? {
+        guard let first = ticks.first, let last = ticks.last,
+              calendar.timeZone.secondsFromGMT(for: first) != calendar.timeZone.secondsFromGMT(for: last) else { return nil }
+        let times = Self.clocks(in: DateInterval(start: first, end: last), calendar: calendar)
+        return "期间调钟，时间线按实际经过时间排列：\(times.start) 至 \(times.end)。"
+    }
     var clippedBedtimeNote: String? {
         summary.clippedStart ? "就寝时间按统计起点代算，截点不代表实际入睡时间。" : nil
     }

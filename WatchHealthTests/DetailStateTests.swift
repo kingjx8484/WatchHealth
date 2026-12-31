@@ -99,7 +99,7 @@ final class DetailStateTests: XCTestCase {
     private func file() throws -> ExportFile {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("[]".utf8).write(to: url)
-        return ExportFile(url: url, count: 1, aggregateCount: 0, sampleIDs: [HealthMetric.sleep.id: UUID()])
+        return ExportFile(url: url, count: 1, aggregateCount: 0, sampleIDs: [HealthMetric.sleep.id: [UUID()]])
     }
 
     @MainActor

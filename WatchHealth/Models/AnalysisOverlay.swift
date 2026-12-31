@@ -15,6 +15,7 @@ struct AnalysisOverlay {
         let pending: Bool
         let summary: String
         private let ongoing: Set<Date>
+        private let digits: Int
 
         init(metric: AnalysisMetric, period: TrendPeriod, history: AnalysisHistory) {
             self.metric = metric
@@ -23,6 +24,7 @@ struct AnalysisOverlay {
             let source = history.series(metric, in: period, excludingOngoingSleep: true)
             guard let range = source.range else {
                 points = []
+                digits = 2
                 if pending {
                     summary = "待授权"
                 } else if history.failed.contains(metric) {
@@ -39,11 +41,28 @@ struct AnalysisOverlay {
                 return Point(day: point.day, value: point.value, position: position,
                              segment: "\(metric.rawValue)-\(point.series)")
             }
-            let low = MetricFormatter.trendNumber(range.lowerBound)
-            let high = MetricFormatter.trendNumber(range.upperBound)
-            let values = range.upperBound > range.lowerBound ? "\(low) 至 \(high)" : low
+            let varies = range.upperBound > range.lowerBound
+            let precision = varies ? (2...6).first { places in
+                Self.label(range.lowerBound, digits: places) != Self.label(range.upperBound, digits: places)
+            } ?? 6 : 2
+            digits = precision
+            let low = Self.label(range.lowerBound, digits: precision)
+            let high = Self.label(range.upperBound, digits: precision)
+            let values = varies && low != high ? "\(low) 至 \(high)" : low
+            let precisionNote = varies && low == high ? "，差异小于显示精度，按原值绘图" : ""
             let note = ongoing.isEmpty ? "" : "，进行中的睡眠未计入"
-            summary = "有效 \(points.count) 天 · \(values) \(metric.unit)\(note)"
+            summary = "有效 \(points.count) 天 · \(values) \(metric.unit)\(precisionNote)\(note)"
+        }
+
+        private static func label(_ value: Double, digits: Int) -> String {
+            guard digits > 2 else { return MetricFormatter.trendNumber(value) }
+            let text = MetricFormatter.number(value, digits: digits)
+            if value != 0 && (text == "0" || text == "-0") { return MetricFormatter.trendNumber(value) }
+            return text
+        }
+
+        func reading(_ value: Double) -> String {
+            Self.label(value, digits: digits)
         }
 
         func value(on day: Date) -> Double? {

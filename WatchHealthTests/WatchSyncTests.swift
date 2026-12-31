@@ -322,6 +322,229 @@ final class WatchSyncTests: XCTestCase {
         XCTAssertEqual(queue.next(after: nil, at: now.addingTimeInterval(86400), calendar: calendar), .skip)
     }
 
+    func testRollbackClearsReopenedCacheAndReordersWaterAcrossTransportDelays() throws {
+        for lead in [300.0, 301, 302] {
+            for delay in [0.0, 1, 2] {
+                let store = cache
+                let old = packet.published(at: now.addingTimeInterval(lead))
+                let oldData = try old.encoded()
+                try oldData.write(to: store.file)
+                let oldWater = WatchWaterBalance(amount: 750, goal: 2000, updatedAt: old.updatedAt)
+                let zero = WatchWaterBalance(amount: 0, goal: 2000, updatedAt: now)
+                let clear = WatchSnapshot.clear(at: now)
+                var queue = WatchPublicationQueue()
+                queue.replace(clear)
+                let prior = WatchPublicationQueue.contextSnapshot(oldData)
+                XCTAssertEqual(prior, old)
+                let plan = queue.next(after: prior, at: now, calendar: calendar)
+                let arrived = now.addingTimeInterval(delay)
+                var baseline = old
+                var water = oldWater
+                if lead == 300 {
+                    XCTAssertEqual(plan, .wait(300))
+                } else {
+                    XCTAssertEqual(plan, .send(clear))
+                    _ = try store.update(clear.encoded(), current: old, at: arrived, legacy: nil)
+                    let immediate = WatchWaterPublication(zero, after: oldWater, calendar: calendar)
+                    XCTAssertEqual(immediate, .send(zero))
+                    water = WatchWaterBalance.decode(try JSONEncoder().encode(zero), newerThan: oldWater,
+                                                     at: arrived, calendar: calendar) ?? oldWater
+                    let wake = try XCTUnwrap(queue.finish(plan, replacing: prior, water: immediate,
+                                                          replacingWater: oldWater, at: now))
+                    XCTAssertGreaterThan(wake.delay, lead)
+                    XCTAssertTrue(queue.resume(wake))
+                    baseline = clear
+                }
+                let later = old.updatedAt.addingTimeInterval(1)
+                let correction = queue.next(after: baseline, at: later, calendar: calendar)
+                guard case .send(let sent) = correction else { return XCTFail("必须在旧时间之后重新排序") }
+                XCTAssertGreaterThan(sent.updatedAt, old.updatedAt)
+                let reopened = try store.load(at: later, legacy: nil)
+                XCTAssertEqual(try store.update(sent.encoded(), current: reopened, at: later, legacy: nil)?.snapshot, sent)
+                XCTAssertFalse(sent.hasReadings)
+                XCTAssertNil(try store.update(oldData, current: sent, at: later, legacy: nil))
+                XCTAssertEqual(try store.load(at: later, legacy: nil), sent)
+                let balance = WatchWaterBalance(amount: 0, goal: 2000, updatedAt: later)
+                let previous = lead == 300 ? oldWater : zero
+                let force = queue.shouldRestoreWater(previous, at: later, calendar: calendar)
+                let waterPlan = WatchWaterPublication(balance, after: previous, calendar: calendar, restoringOrder: force)
+                XCTAssertEqual(waterPlan, .send(balance))
+                XCTAssertEqual(WatchWaterBalance.decode(try JSONEncoder().encode(balance), newerThan: water,
+                                                        at: later, calendar: calendar), balance)
+                XCTAssertNil(WatchWaterBalance.decode(try JSONEncoder().encode(oldWater), newerThan: balance,
+                                                      at: later, calendar: calendar))
+                XCTAssertNil(queue.finish(correction, replacing: baseline, water: waterPlan, replacingWater: previous, at: later))
+                XCTAssertFalse(queue.hasRequest)
+            }
+        }
+    }
+
+    func testWaterRollbackSurvivesHealthRefreshAndRechecksTheNewAmount() throws {
+        let old = WatchWaterBalance(amount: 750, goal: 2000, updatedAt: now.addingTimeInterval(301))
+        let zero = WatchWaterBalance(amount: 0, goal: 2000, updatedAt: now)
+        let refreshed = now.addingTimeInterval(2)
+        let clear = WatchSnapshot.clear(at: refreshed)
+        var queue = WatchPublicationQueue()
+        let first = try XCTUnwrap(queue.finish(.skip, replacing: nil, water: .send(zero), replacingWater: old,
+                                               at: now, calendar: calendar))
+        queue.replace(nil, resetRefresh: true, preservingOrder: true)
+        queue.replace(clear)
+        XCTAssertFalse(queue.resume(first))
+        let plan = queue.next(after: nil, at: refreshed, calendar: calendar)
+        XCTAssertEqual(plan, .send(clear))
+        let wake = try XCTUnwrap(queue.finish(plan, replacing: nil, water: .skip, replacingWater: zero,
+                                              at: refreshed, calendar: calendar))
+        XCTAssertEqual(wake.delay, 299.1, accuracy: 0.0001)
+        XCTAssertTrue(queue.resume(wake))
+        let later = old.updatedAt.addingTimeInterval(1)
+        XCTAssertEqual(queue.next(after: clear, at: later, calendar: calendar), .skip)
+        XCTAssertTrue(queue.shouldRestoreWater(zero, at: later, calendar: calendar))
+        let updated = WatchWaterBalance(amount: 250, goal: 2000, updatedAt: later)
+        XCTAssertFalse(queue.shouldRestoreWater(updated, at: later, calendar: calendar))
+        XCTAssertEqual(WatchWaterBalance.decode(try JSONEncoder().encode(updated), newerThan: old,
+                                                at: later, calendar: calendar), updated)
+        XCTAssertNil(queue.finish(.skip, replacing: clear, water: .send(updated), replacingWater: zero,
+                                  at: later, calendar: calendar))
+        XCTAssertFalse(queue.hasRequest)
+    }
+
+    func testRollbackReplacementRestoresOnlyTheLatestMatchingContext() throws {
+        let old = packet.published(at: now.addingTimeInterval(302))
+        let clear = WatchSnapshot.clear(at: now)
+        let refreshed = now.addingTimeInterval(2)
+        let latest = packet.published(at: refreshed)
+        let later = old.updatedAt.addingTimeInterval(1)
+        var queue = WatchPublicationQueue()
+        let first = try XCTUnwrap(queue.finish(.send(clear), replacing: old, water: .skip, replacingWater: nil,
+                                               at: now, calendar: calendar))
+        queue.replace(nil, resetRefresh: true, preservingOrder: true)
+        XCTAssertNil(queue.finish(.skip, replacing: clear, water: .skip, replacingWater: nil,
+                                  at: refreshed, calendar: calendar))
+        XCTAssertFalse(queue.hasRequest)
+        queue.replace(latest)
+        XCTAssertFalse(queue.resume(first))
+        let plan = queue.next(after: clear, at: refreshed, calendar: calendar)
+        XCTAssertEqual(plan, .send(latest))
+        let wake = try XCTUnwrap(queue.finish(plan, replacing: clear, water: .skip, replacingWater: nil,
+                                              at: refreshed, calendar: calendar))
+        queue.replace(latest)
+        XCTAssertFalse(queue.resume(wake))
+        XCTAssertEqual(queue.next(after: latest, at: refreshed, calendar: calendar), .wait(300))
+        XCTAssertEqual(queue.next(after: latest, at: later, calendar: calendar), .send(latest.published(at: later)))
+        queue.replace(nil, resetRefresh: true)
+        queue.replace(latest)
+        XCTAssertEqual(queue.next(after: latest, at: refreshed, calendar: calendar), .wait(0))
+    }
+
+    func testRollbackRetryRetainsOriginalContextButDropsChangedExpiredOrDistantBaselines() throws {
+        let clear = WatchSnapshot.clear(at: now)
+        let old = packet.published(at: now.addingTimeInterval(301))
+        let bytes = try old.encoded()
+        var queue = WatchPublicationQueue()
+        queue.replace(clear)
+        XCTAssertEqual(queue.next(after: WatchPublicationQueue.contextSnapshot(bytes), at: now, calendar: calendar), .send(clear))
+        let retry = try XCTUnwrap(queue.retry(recoverable: true, at: now, calendar: calendar))
+        XCTAssertTrue(queue.resume(retry))
+        XCTAssertEqual(queue.next(after: WatchPublicationQueue.contextSnapshot(bytes), at: now.addingTimeInterval(2),
+                                  calendar: calendar), .wait(299))
+        let later = old.updatedAt.addingTimeInterval(1)
+        XCTAssertEqual(queue.next(after: old, at: later, calendar: calendar), .send(clear.published(at: later)))
+        for replacement in [false, true] {
+            let wake = try XCTUnwrap(queue.finish(.send(clear), replacing: old, water: .skip, replacingWater: nil, at: now))
+            if replacement { queue.replace(packet) }
+            XCTAssertEqual(queue.resume(wake), !replacement)
+            if !replacement { XCTAssertEqual(queue.next(after: packet, at: later, calendar: calendar), .skip) }
+        }
+        let ticket = try XCTUnwrap(queue.finish(.send(clear), replacing: old, water: .skip, replacingWater: nil, at: now))
+        XCTAssertTrue(queue.resume(ticket))
+        XCTAssertEqual(queue.next(after: clear, at: now.addingTimeInterval(86400), calendar: calendar), .skip)
+        let far = packet.published(at: now.addingTimeInterval(86400))
+        XCTAssertNil(queue.finish(.send(clear), replacing: far, water: .skip, replacingWater: nil, at: now))
+        XCTAssertFalse(queue.hasRequest)
+    }
+
+    func testRollbackWaitsBeyondBothChannelTimestampsButNotBeyondTheRecoveryLimit() throws {
+        let zero = WatchWaterBalance(amount: 0, goal: 2000, updatedAt: now)
+        let leads: [(health: TimeInterval, water: TimeInterval)] = [(300.25, 600), (600, 300.25)]
+        for lead in leads {
+            var queue = WatchPublicationQueue()
+            let old = WatchSnapshot.clear(at: now.addingTimeInterval(lead.health))
+            let balance = WatchWaterBalance(amount: 500, goal: 2000, updatedAt: now.addingTimeInterval(lead.water))
+            let wake = try XCTUnwrap(queue.finish(.send(packet), replacing: old, water: .send(zero),
+                                                  replacingWater: balance, at: now, calendar: calendar))
+            XCTAssertEqual(wake.delay, 600.1, accuracy: 0.0001)
+            XCTAssertTrue(queue.resume(wake))
+            let boundary = now.addingTimeInterval(600)
+            XCTAssertEqual(queue.next(after: packet, at: boundary, calendar: calendar), .wait(0))
+            XCTAssertFalse(queue.shouldRestoreWater(zero, at: boundary, calendar: calendar))
+            let later = boundary.addingTimeInterval(0.25)
+            let correction = queue.next(after: packet, at: later, calendar: calendar)
+            XCTAssertEqual(correction, .send(packet.published(at: later)))
+            let updated = WatchWaterBalance(amount: 0, goal: 2000, updatedAt: later)
+            let restore = queue.shouldRestoreWater(zero, at: later, calendar: calendar)
+            XCTAssertTrue(restore)
+            XCTAssertEqual(WatchWaterPublication(updated, after: zero, calendar: calendar), .skip)
+            let water = WatchWaterPublication(updated, after: zero, calendar: calendar, restoringOrder: restore)
+            XCTAssertEqual(water, .send(updated))
+            XCTAssertNil(queue.finish(correction, replacing: packet, water: water, replacingWater: zero,
+                                      at: later, calendar: calendar))
+            XCTAssertFalse(queue.hasRequest)
+        }
+        var queue = WatchPublicationQueue()
+        let distant = now.addingTimeInterval(600.25)
+        let oldWater = WatchWaterBalance(amount: 500, goal: 2000, updatedAt: distant)
+        XCTAssertNil(queue.finish(.send(packet), replacing: .clear(at: distant), water: .send(zero),
+                                  replacingWater: oldWater, at: now, calendar: calendar))
+        XCTAssertFalse(queue.hasRequest)
+    }
+
+    func testWaterChangeDuringRefreshInheritsDeadlineWithoutReplayingSuspendedHealth() throws {
+        let old = now.addingTimeInterval(320)
+        let clear = WatchSnapshot.clear(at: now)
+        let prior = WatchWaterBalance(amount: 500, goal: 2000, updatedAt: old)
+        let zero = WatchWaterBalance(amount: 0, goal: 2000, updatedAt: now)
+        var queue = WatchPublicationQueue()
+        let first = try XCTUnwrap(queue.finish(.send(clear), replacing: packet.published(at: old), water: .send(zero),
+                                               replacingWater: prior, at: now, calendar: calendar))
+        queue.replace(nil, resetRefresh: true, preservingOrder: true)
+        let change = now.addingTimeInterval(25)
+        let current = WatchWaterBalance(amount: 250, goal: 2200, updatedAt: change)
+        let wake = try XCTUnwrap(queue.finish(.skip, replacing: clear, water: .send(current), replacingWater: zero,
+                                              at: change, calendar: calendar))
+        XCTAssertFalse(queue.resume(first))
+        XCTAssertEqual(wake.delay, 295.1, accuracy: 0.0001)
+        XCTAssertTrue(queue.resume(wake))
+        let later = old.addingTimeInterval(1)
+        XCTAssertEqual(queue.next(after: clear, at: later, calendar: calendar), .skip)
+        XCTAssertFalse(queue.shouldRestoreWater(zero, at: later, calendar: calendar))
+        XCTAssertTrue(queue.shouldRestoreWater(current, at: later, calendar: calendar))
+        queue.replace(nil, resetRefresh: true)
+        XCTAssertFalse(queue.shouldRestoreWater(current, at: later, calendar: calendar))
+        XCTAssertFalse(queue.hasRequest)
+    }
+
+    func testMidnightDropsBothRollbackCorrectionsButAcceptsTheNewDaysZero() throws {
+        let midnight = now.addingTimeInterval(43200)
+        let before = midnight.addingTimeInterval(-60)
+        let ahead = midnight.addingTimeInterval(241)
+        let clear = WatchSnapshot.clear(at: before, reason: "pending")
+        let old = WatchWaterBalance(amount: 500, goal: 2000, updatedAt: ahead)
+        let previous = WatchWaterBalance(amount: 250, goal: 2000, updatedAt: before)
+        var queue = WatchPublicationQueue()
+        let wake = try XCTUnwrap(queue.finish(.send(clear), replacing: packet.published(at: ahead), water: .send(previous),
+                                              replacingWater: old, at: before, calendar: calendar))
+        XCTAssertTrue(queue.resume(wake))
+        let later = ahead.addingTimeInterval(1)
+        XCTAssertEqual(queue.next(after: clear, at: later, calendar: calendar), .skip)
+        XCTAssertFalse(queue.shouldRestoreWater(previous, at: later, calendar: calendar))
+        let zero = WatchWaterBalance(amount: 0, goal: 2000, updatedAt: later)
+        let water = WatchWaterPublication(zero, after: previous, calendar: calendar)
+        XCTAssertEqual(water, .send(zero))
+        XCTAssertNil(queue.finish(.skip, replacing: clear, water: water, replacingWater: previous,
+                                  at: later, calendar: calendar))
+        XCTAssertFalse(queue.hasRequest)
+    }
+
     func testClockWaitDoesNotSpendFailureBudgetOrLoseReportTime() throws {
         var queue = WatchPublicationQueue()
         queue.replace(packet)

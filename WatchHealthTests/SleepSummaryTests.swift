@@ -157,6 +157,8 @@ final class SleepSummaryTests: XCTestCase {
         XCTAssertEqual(gap.timeLabel, "01:30（UTC-05:00） 至 03:00（UTC-04:00）")
         XCTAssertEqual(gap.durationLabel, "30 分钟")
         XCTAssertEqual(summary.totalDuration, 3600)
+        let stages = try XCTUnwrap(SleepStages(newestFirst: [summary]))
+        XCTAssertTrue(stages.laneClockNote(calendar: calendar)?.contains("01:00（UTC-05:00） 至 03:30（UTC-04:00）") == true)
     }
 
     func testTimelineDistinguishesBothOccurrencesOfRepeatedLocalHour() throws {
@@ -169,6 +171,44 @@ final class SleepSummaryTests: XCTestCase {
         let row = try XCTUnwrap(summary.timelineRows(calendar: calendar).first)
         XCTAssertEqual(row.durationLabel, "1 小时")
         XCTAssertEqual(row.timeLabel, "01:30（UTC-04:00） 至 01:30（UTC-05:00）")
+        let times = SleepStages.clocks(in: window, calendar: calendar)
+        XCTAssertEqual(times.start + " 至 " + times.end, row.timeLabel)
+    }
+
+    func testRepeatedHourHeaderAndLanesMatchDetailsWithoutChangingElapsedTime() throws {
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let midnight = try XCTUnwrap(local.date(from: DateComponents(year: 2024, month: 11, day: 3)))
+        let start = midnight.addingTimeInterval(6600)
+        let window = DateInterval(start: start, duration: 1200)
+        let summary = SleepSummary(segments: [.init(stage: .asleepCore, start: start, end: window.end)], within: window)
+        let stages = try XCTUnwrap(SleepStages(newestFirst: [summary]))
+        let times = SleepStages.clocks(in: stages.span, calendar: local)
+        XCTAssertEqual(times.start, "01:50（UTC-04:00）")
+        XCTAssertEqual(times.end, "01:10（UTC-05:00）")
+        let row = try XCTUnwrap(summary.timelineRows(calendar: local).first)
+        XCTAssertTrue(stages.laneClockNote(calendar: local)?.contains(row.timeLabel) == true)
+        XCTAssertEqual(stages.span.duration, 1200)
+        local.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        XCTAssertNil(stages.laneClockNote(calendar: local))
+        XCTAssertEqual(SleepStages.clocks(in: stages.span, calendar: local).start, "05:50")
+    }
+
+    func testHalfHourRollbackPreservesMinuteOffsetsInHeaderLaneAndSegment() throws {
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "Australia/Lord_Howe"))
+        let day = try XCTUnwrap(local.date(from: DateComponents(year: 2024, month: 4, day: 7)))
+        let window = DateInterval(start: day.addingTimeInterval(115 * 60), duration: 600)
+        let summary = SleepSummary(segments: [.init(stage: .asleepREM, start: window.start, end: window.end)], within: window)
+        let stages = try XCTUnwrap(SleepStages(newestFirst: [summary]))
+        let times = SleepStages.clocks(in: stages.span, calendar: local)
+        XCTAssertEqual(times.start, "01:55（UTC+11:00）")
+        XCTAssertEqual(times.end, "01:35（UTC+10:30）")
+        let row = try XCTUnwrap(summary.timelineRows(calendar: local).first)
+        XCTAssertEqual(row.timeLabel, times.start + " 至 " + times.end)
+        XCTAssertTrue(stages.laneClockNote(calendar: local)?.contains(row.timeLabel) == true)
+        XCTAssertEqual(row.durationLabel, "10 分钟")
+        XCTAssertEqual(summary.asleepDuration, 600)
     }
 
     func testMoreRecordsCountsOnlyPostMidnightPartOfCrossingSleep() throws {

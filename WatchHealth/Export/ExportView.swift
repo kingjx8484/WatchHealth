@@ -24,7 +24,7 @@ struct ExportView: View {
         let selected = options.enabledIDs(among: available)
         Form {
             if home.needsAccessGuide {
-                HealthAccessPanel().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                HealthAccessPanel().disabled(job != nil).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
             Section("导出设置") {
                 Picker("时间范围", selection: $options.range) {

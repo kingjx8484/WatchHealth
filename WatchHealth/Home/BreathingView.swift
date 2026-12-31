@@ -71,7 +71,7 @@ struct BreathingView: View {
             if session.finished {
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 76))
                 Text("练习完成").font(.largeTitle.bold())
-                Text(recorded ? "已记入今天的慢呼吸习惯。" : "记录未保存，请返回今日下拉刷新。")
+                Text(recorded ? "已按完成日期记入慢呼吸习惯。" : "记录未保存，请返回今日下拉刷新。")
             } else {
                 TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 1.0 / 30, paused: phase != .active)) { _ in
                     let cycle = session.cycle(at: ProcessInfo.processInfo.systemUptime)
@@ -90,6 +90,10 @@ struct BreathingView: View {
     }
 
     private func completeIfReady(at uptime: TimeInterval) {
-        if session.complete(at: uptime) { recorded = log.record { $0.finishBreathing() } }
+        let now = Date()
+        let zone = TimeZone.current
+        guard let completion = session.completionDate(at: uptime, now: now) else { return }
+        recorded = log.record(at: completion, timeZone: zone) { $0.finishBreathing() }
+        if !log.isCurrent(at: now, timeZone: zone) { log.load(at: now, timeZone: zone) }
     }
 }

@@ -151,6 +151,7 @@ struct SleepData: Sendable {
     let awakeOnly: Bool
     let debtDurations: [TimeInterval?]
     let nightSummaries: [SleepSummary]
+    var tonightOngoing: QueryResult<Bool> = .empty
     var vitalNights: [SleepSummary] { stages == nil ? [] : nightSummaries }
 
     init(summaries: [SleepSummary], mode: SleepMode = .night) {
@@ -172,5 +173,15 @@ struct SleepData: Sendable {
     func debt(goal: SleepGoal) -> SleepDebt? {
         guard stages?.summary.isOngoing != true else { return nil }
         return SleepDebt(newestFirst: debtDurations, goal: goal)
+    }
+
+    func tonightWindow(through day: Date, at now: Date, calendar: Calendar) -> DateInterval? {
+        guard mode == .night, stages?.summary.isOngoing != true,
+              debtDurations.compactMap({ $0 }).count >= BedtimeSuggestion.minimumNights,
+              day.timeIntervalSinceReferenceDate.isFinite, now.timeIntervalSinceReferenceDate.isFinite,
+              calendar.isDate(day, inSameDayAs: now),
+              let evening = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: day),
+              evening < now else { return nil }
+        return DateInterval(start: evening, end: now)
     }
 }

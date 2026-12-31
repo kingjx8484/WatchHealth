@@ -93,7 +93,8 @@ struct SleepPage: View {
                         let debt = data?.debt(goal: goal)
                         let summary = SleepDebtSummary(debt: debt, through: request.day, today: today, calendar: calendar)
                         let bedtime = BedtimeSuggestion(debt: debt, through: request.day, at: now,
-                                                        wakeGoal: home.goals.wake, calendar: calendar)
+                                                        wakeGoal: home.goals.wake, calendar: calendar,
+                                                        tonightOngoing: data?.tonightOngoing ?? .empty)
                         SleepDebtCard(summary: summary, bedtime: bedtime, night: (day: request.day, data: data))
                     }
                     if let score {
@@ -289,24 +290,25 @@ private struct SleepHeader: View {
                     if !isNight, let stages, stages.sessions.count > 1 {
                         Text("共 \(stages.sessions.count) 段小憩").font(.headline).foregroundStyle(lavender)
                     } else if let stages {
-                        let span = stages.span
+                        let times = SleepStages.clocks(in: stages.span, calendar: .current)
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 8) {
                                 if stages.summary.clippedStart { Text(stages.startLabel).font(.footnote) }
-                                Text(MetricFormatter.clock(span.start))
+                                Text(times.start)
                                 Image(systemName: "arrow.right").font(.footnote)
                                 if stages.summary.clippedEnd || stages.summary.isOngoing { Text(stages.endLabel).font(.footnote) }
-                                Text(MetricFormatter.clock(span.end))
+                                Text(times.end)
                             }
                             .fixedSize()
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("\(stages.startLabel) \(MetricFormatter.clock(span.start))")
-                                Text("\(stages.endLabel) \(MetricFormatter.clock(span.end))")
+                                Text("\(stages.startLabel) \(times.start)")
+                                Text("\(stages.endLabel) \(times.end)")
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         .font(.headline).monospacedDigit().foregroundStyle(lavender)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(stages.startLabel) \(MetricFormatter.clock(span.start))，\(stages.endLabel) \(MetricFormatter.clock(span.end))")
+                        .accessibilityLabel("\(stages.startLabel) \(times.start)，\(stages.endLabel) \(times.end)")
                     } else {
                         Text("入睡 —  →  醒来 —").font(.subheadline).foregroundStyle(lavender)
                     }

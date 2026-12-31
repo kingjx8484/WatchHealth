@@ -67,7 +67,7 @@ struct AnalysisOverlayView: View {
             } trailing: {
                 if let selected, !line.points.isEmpty {
                     if let value = line.value(on: selected) {
-                        ReadingLine(value: MetricFormatter.trendNumber(value), unit: metric.unit)
+                        ReadingLine(value: line.reading(value), unit: metric.unit)
                     } else {
                         Text(line.missingLabel(on: selected)).font(.headline).fixedSize(horizontal: false, vertical: true)
                     }

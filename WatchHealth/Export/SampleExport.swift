@@ -6,7 +6,8 @@ struct ExportFile: Identifiable, Sendable {
     let url: URL
     let count: Int
     let aggregateCount: Int
-    let sampleIDs: [String: UUID]
+    static let verificationBatchSize = 200
+    let sampleIDs: [String: [UUID]]
     var metricIDs: Set<String> { Set(sampleIDs.keys) }
     var id: URL { url }
     var isReadable: Bool { FileManager.default.isReadableFile(atPath: url.path) }
@@ -26,11 +27,16 @@ struct ExportFile: Identifiable, Sendable {
         status.access == .requested && !sampleIDs.isEmpty && metricIDs.isDisjoint(with: status.pending)
     }
 
-    func canShare(status: ReadAuthorization, lookup: @Sendable (HealthMetric, UUID) async throws -> UUID?) async -> Bool {
-        guard permitted(by: status), isReadable else { return false }
-        for (identifier, sampleID) in sampleIDs {
-            guard !Task.isCancelled, let metric = HealthMetric.all.first(where: { $0.id == identifier }),
-                  let found = try? await lookup(metric, sampleID), found == sampleID else { return false }
+    func canShare(status: ReadAuthorization, lookup: @Sendable (HealthMetric, Set<UUID>) async throws -> Set<UUID>) async -> Bool {
+        guard permitted(by: status), isReadable, count > 0,
+              sampleIDs.values.reduce(0, { $0 + $1.count }) == count else { return false }
+        for (identifier, identifiers) in sampleIDs {
+            guard let metric = HealthMetric.all.first(where: { $0.id == identifier }) else { return false }
+            for offset in stride(from: 0, to: identifiers.count, by: Self.verificationBatchSize) {
+                guard !Task.isCancelled, isReadable else { return false }
+                let batch = Set(identifiers.dropFirst(offset).prefix(Self.verificationBatchSize))
+                guard let found = try? await lookup(metric, batch), found == batch else { return false }
+            }
         }
         return !Task.isCancelled && isReadable
     }
@@ -90,10 +96,10 @@ struct ExportPages {
 
 extension HealthKitManager {
     func canShare(_ file: ExportFile) async -> Bool {
-        await file.canShare(status: await accessStatus()) { metric, sampleID in
-            let predicate = HKQuery.predicateForObject(with: sampleID)
-            let matches = try await samples(of: metric.sampleType, matching: predicate, limit: 1)
-            return matches.first?.uuid
+        await file.canShare(status: await accessStatus()) { metric, identifiers in
+            let predicate = HKQuery.predicateForObjects(with: identifiers)
+            let matches = try await samples(of: metric.sampleType, matching: predicate, limit: identifiers.count)
+            return Set(matches.map(\.uuid))
         }
     }
 
@@ -121,7 +127,7 @@ extension ExportFile {
             try file.write(contentsOf: encoder.header)
             var count = 0
             var aggregateCount = 0
-            var sampleIDs: [String: UUID] = [:]
+            var sampleIDs: [String: [UUID]] = [:]
             for metric in metrics {
                 var pages = ExportPages()
                 defer { pages.removeFiles() }
@@ -147,7 +153,7 @@ extension ExportFile {
                     let data = try encoder.encode(rows, afterPrevious: count > 0)
                     try Task.checkCancellation()
                     try file.write(contentsOf: data)
-                    sampleIDs[metric.id] = records.first?.id
+                    sampleIDs[metric.id, default: []].append(contentsOf: records.map(\.id))
                     count += rows.count
                     aggregateCount += records.lazy.filter { $0.seriesCount != nil }.count
                 }

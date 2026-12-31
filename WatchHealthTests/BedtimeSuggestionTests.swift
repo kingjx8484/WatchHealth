@@ -86,6 +86,110 @@ final class BedtimeSuggestionTests: XCTestCase {
         }
     }
 
+    private func eveningHistory(including extra: [SleepSummary.Segment] = []) -> [SleepSummary] {
+        let now = date(1290)
+        let nights = (0..<3).map { offset in
+            SleepSummary.Segment(stage: .asleepCore, start: date(-1440 * offset), end: date(420 - 1440 * offset))
+        }
+        return SleepMode.night.windows(for: today, at: now, calendar: calendar).map { window in
+            SleepSummary(segments: nights + extra, within: window, asOf: now)
+        }
+    }
+
+    func testEveningRecordingBlocksOnlyBedtimeNotLastNightOrSevenNightDebt() throws {
+        let now = date(1290)
+        let ongoing = SleepSummary.Segment(stage: .asleepCore, start: date(1260), end: date(1740))
+        let baseline = SleepData(summaries: eveningHistory())
+        var data = SleepData(summaries: eveningHistory(including: [ongoing]))
+        let window = try XCTUnwrap(data.tonightWindow(through: today, at: now, calendar: calendar))
+        XCTAssertEqual(window, DateInterval(start: date(1080), end: now))
+        let tonight = SleepSummary(segments: [ongoing], within: window, asOf: now)
+        XCTAssertTrue(tonight.isOngoing)
+        XCTAssertEqual(tonight.asleepDuration, 1800)
+        data.tonightOngoing = .value(tonight.isOngoing)
+        let debt = try XCTUnwrap(data.debt(goal: SleepGoal()))
+        XCTAssertEqual(debt.recordedNights, 3)
+        XCTAssertEqual(debt.missingMinutes, 0)
+        XCTAssertEqual(debt.suggestedMinutes, 420)
+        XCTAssertEqual(data.nightSummaries.first?.endDate, date(720))
+        XCTAssertEqual(data.debtDurations, baseline.debtDurations)
+        XCTAssertEqual(data.vitalNights.map(\.endDate), baseline.vitalNights.map(\.endDate))
+        let score = try XCTUnwrap(data.score(goal: SleepGoal(), calendar: calendar))
+        XCTAssertEqual(score.total, baseline.score(goal: SleepGoal(), calendar: calendar)?.total)
+        let blocked = BedtimeSuggestion(debt: debt, through: today, at: now, wakeGoal: WakeGoal(), calendar: calendar,
+                                        tonightOngoing: data.tonightOngoing)
+        XCTAssertEqual(blocked, .unavailable("今晚的睡眠仍在记录，暂不建议入睡时刻。"))
+    }
+
+    func testEveningCheckDistinguishesFailureFromEmptyFinishedInBedAndMaskedSleep() throws {
+        let now = date(1290)
+        let data = SleepData(summaries: eveningHistory())
+        let debt = try XCTUnwrap(data.debt(goal: SleepGoal()))
+        let window = try XCTUnwrap(data.tonightWindow(through: today, at: now, calendar: calendar))
+        func estimate(_ state: QueryResult<Bool>) -> BedtimeSuggestion? {
+            BedtimeSuggestion(debt: debt, through: today, at: now, wakeGoal: WakeGoal(), calendar: calendar,
+                              tonightOngoing: state)
+        }
+        let expected = BedtimeSuggestion.estimate(bedtime: date(1440), wake: date(1860))
+        XCTAssertEqual(estimate(.empty), expected)
+        XCTAssertEqual(estimate(.failed), .unavailable("今晚的睡眠记录读取失败，请下拉刷新后再查看入睡建议。"))
+        let cases: [[SleepSummary.Segment]] = [
+            [], [.init(stage: .inBed, start: date(1230), end: date(1740))],
+            [.init(stage: .asleepCore, start: date(1260), end: now)],
+            [.init(stage: .asleepCore, start: date(1260), end: date(1740)),
+             .init(stage: .awake, start: date(1250), end: date(1320))],
+            [.init(stage: .asleepDeep, start: now, end: date(1740))]
+        ]
+        for segments in cases {
+            let summary = SleepSummary(segments: segments, within: window, asOf: now)
+            XCTAssertFalse(summary.isOngoing)
+            XCTAssertEqual(estimate(.value(summary.isOngoing)), expected)
+        }
+    }
+
+    func testEveningProbeClipsEarlierSleepAtSixAndRespectsAwakeCoverageFromTheFirstSecond() throws {
+        let data = SleepData(summaries: eveningHistory())
+        let start = date(1080)
+        let now = start.addingTimeInterval(1)
+        let window = try XCTUnwrap(data.tonightWindow(through: today, at: now, calendar: calendar))
+        XCTAssertEqual(window, DateInterval(start: start, duration: 1))
+        let sleep = SleepSummary.Segment(stage: .asleepCore, start: date(1075), end: date(1090))
+        let awake = SleepSummary.Segment(stage: .awake, start: start, end: date(1085))
+        let visible = SleepSummary(segments: [sleep], within: window, asOf: now)
+        let masked = SleepSummary(segments: [sleep, awake], within: window, asOf: now)
+        XCTAssertEqual(visible.asleepDuration, 1)
+        XCTAssertTrue(visible.clippedStart && visible.isOngoing)
+        XCTAssertNil(masked.recordedSleepDuration)
+        XCTAssertFalse(masked.isOngoing)
+        let debt = try XCTUnwrap(data.debt(goal: SleepGoal()))
+        func estimate(_ summary: SleepSummary) -> BedtimeSuggestion? {
+            BedtimeSuggestion(debt: debt, through: today, at: now, wakeGoal: WakeGoal(), calendar: calendar,
+                              tonightOngoing: .value(summary.isOngoing))
+        }
+        XCTAssertEqual(estimate(visible), .unavailable("今晚的睡眠仍在记录，暂不建议入睡时刻。"))
+        XCTAssertEqual(estimate(masked), .estimate(bedtime: date(1440), wake: date(1860)))
+    }
+
+    func testEveningProbeSkipsHistoryNapsAndSparseWeeksAndDoesNotReviveExpiredEstimate() throws {
+        let nights = eveningHistory()
+        let data = SleepData(summaries: nights)
+        let nap = SleepData(summaries: nights, mode: .nap)
+        let sparse = SleepData(summaries: Array(nights.prefix(2)))
+        let now = date(1290)
+        for minute in [360, 1079, 1080] {
+            XCTAssertNil(data.tonightWindow(through: today, at: date(minute), calendar: calendar))
+        }
+        XCTAssertNil(data.tonightWindow(through: date(-1), at: now, calendar: calendar))
+        XCTAssertNil(nap.tonightWindow(through: today, at: now, calendar: calendar))
+        XCTAssertNil(sparse.tonightWindow(through: today, at: now, calendar: calendar))
+        XCTAssertEqual(BedtimeSuggestion(debt: sparse.debt(goal: SleepGoal()), through: today, at: now,
+                                         wakeGoal: WakeGoal(), calendar: calendar, tonightOngoing: .failed), .insufficient)
+        let debt = try XCTUnwrap(data.debt(goal: SleepGoal()))
+        let expired = BedtimeSuggestion(debt: debt, through: today, at: date(1381), wakeGoal: WakeGoal(minutes: 360),
+                                        calendar: calendar, tonightOngoing: .value(true))
+        XCTAssertEqual(expired, .unavailable("今晚估算的入睡时间已过。"))
+    }
+
     func testNapsAndOngoingSleepDoNotBorrowThreeCompletedNightsForTonight() throws {
         let windows = SleepSummary.windows(at: date(360), count: 4, calendar: calendar)
         let nights = windows.map { window -> SleepSummary in

@@ -46,7 +46,16 @@ extension HealthKitManager {
             let windows = mode.windows(for: day, at: now, calendar: calendar)
             let summaries = try await sleepSummaries(in: windows, at: now, forNap: mode == .nap)
             try Task.checkCancellation()
-            return summaries.isEmpty ? nil : SleepData(summaries: summaries, mode: mode)
+            guard !summaries.isEmpty else { return nil }
+            var data = SleepData(summaries: summaries, mode: mode)
+            if let window = data.tonightWindow(through: day, at: now, calendar: calendar) {
+                data.tonightOngoing = await result {
+                    let tonight = try await sleepSummaries(in: [window], at: now)
+                    return tonight.first?.isOngoing
+                }
+                try Task.checkCancellation()
+            }
+            return data
         }
     }
 

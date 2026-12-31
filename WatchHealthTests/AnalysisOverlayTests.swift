@@ -54,9 +54,50 @@ final class AnalysisOverlayTests: XCTestCase {
         ])
         let result = try overlay(history)
         XCTAssertEqual(result.primary.points.map { MetricFormatter.trendNumber($0.value) }, ["1", "1", "1"])
+        XCTAssertEqual(result.primary.points.map { result.primary.reading($0.value) }, ["1", "1.001", "1.004"])
+        XCTAssertTrue(result.accessibilitySummary.contains("1 至 1.004 分钟"))
         XCTAssertEqual(result.primary.points.map(\.position), [0, 25, 100])
         XCTAssertEqual(result.primary.value(on: day(-1)), middle)
         XCTAssertEqual(result.secondary.points.map(\.position), [100, 50, 0])
+    }
+
+    func testOverlayPrecisionFollowsMetricAcrossSwapsAndExplainsUnresolvableRange() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(-1, 29.999), point(0, 30)],
+            .resting: [point(-1, 60), point(0, Double(60).nextUp)]
+        ])
+        let normal = try overlay(history)
+        let swapped = try overlay(history, primary: .resting, secondary: .exercise)
+        for line in [normal.primary, swapped.secondary] {
+            XCTAssertEqual(line.summary, "有效 2 天 · 29.999 至 30 分钟")
+            XCTAssertEqual(line.reading(try XCTUnwrap(line.value(on: day(-1)))), "29.999")
+            XCTAssertEqual(line.points.map(\.position), [0, 100])
+        }
+        for result in [normal, swapped] {
+            XCTAssertTrue(result.accessibilitySummary.contains("29.999 至 30 分钟"))
+            XCTAssertFalse(result.accessibilitySummary.contains("60 至 60"))
+            XCTAssertTrue(result.accessibilitySummary.contains("差异小于显示精度，按原值绘图"))
+        }
+    }
+
+    func testSixDigitOverlayRecomputesPrecisionWhenWiderWindowIncludesRealZero() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(-7, 0), point(-2, 0.000001), point(0, 0.000002)],
+            .resting: [point(-2, 60), point(0, 60)]
+        ])
+        let week = try overlay(history)
+        XCTAssertEqual(week.primary.summary, "有效 2 天 · 0.000001 至 0.000002 分钟")
+        XCTAssertEqual(week.primary.points.map { week.primary.reading($0.value) }, ["0.000001", "0.000002"])
+        XCTAssertEqual(week.primary.points.map(\.position), [0, 100])
+        XCTAssertNil(week.primary.value(on: day(-1)))
+        XCTAssertNotEqual(week.primary.points.first?.segment, week.primary.points.last?.segment)
+        XCTAssertTrue(week.accessibilitySummary.contains(week.primary.summary))
+        let month = try overlay(history, period: .month)
+        XCTAssertEqual(month.primary.points.map(\.position), [0, 50, 100])
+        XCTAssertEqual(month.primary.points.map { month.primary.reading($0.value) }, ["0", "不足 0.01", "不足 0.01"])
+        XCTAssertTrue(month.accessibilitySummary.contains("0 至 不足 0.01 分钟"))
+        XCTAssertEqual(month.secondary.summary, week.secondary.summary)
+        XCTAssertEqual(month.secondary.points.map(\.position), [50, 50])
     }
 
     func testMonthBoundsIgnoreFutureAndExpiredExtremesAndCountEachDayOnce() throws {

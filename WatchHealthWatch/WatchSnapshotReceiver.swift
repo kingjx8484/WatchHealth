@@ -12,6 +12,7 @@ final class WatchSnapshotReceiver: NSObject, ObservableObject, WCSessionDelegate
         try? JSONDecoder().decode(WatchWaterBalance.self, from: $0)
     }
     @Published private(set) var recordMessage: String?
+    @Published private(set) var pendingBreathing: WatchCheckIn?
     @Published private(set) var outbox = WatchOutbox.restore(from: UserDefaults.standard.object(forKey: WatchCheckIn.key))
     private var activating = false
     private var manualRetry = false
@@ -23,10 +24,26 @@ final class WatchSnapshotReceiver: NSObject, ObservableObject, WCSessionDelegate
     }
 
     func record(_ event: WatchCheckIn) {
+        if event.kind == .breathing {
+            guard pendingBreathing == nil else { return }
+            pendingBreathing = event
+            retryBreathingSave()
+            return
+        }
         guard var next = outbox, next.enqueue(event, at: Date()), save(next) else {
             recordMessage = "未能保存，请重试。"
             return
         }
+        recordMessage = nil
+        activate()
+    }
+
+    func retryBreathingSave() {
+        guard let event = pendingBreathing, let current = outbox else { return }
+        let stored = WatchOutbox.restore(from: UserDefaults.standard.object(forKey: WatchCheckIn.key))
+        guard let verified = current.savingBreathing(event, at: Date(), stored: stored, write: save) else { return }
+        outbox = verified
+        pendingBreathing = nil
         recordMessage = nil
         activate()
     }
@@ -48,8 +65,13 @@ final class WatchSnapshotReceiver: NSObject, ObservableObject, WCSessionDelegate
     private func expireRecords(at now: Date) {
         guard var next = outbox else { return }
         let expired = next.removeExpired(at: now)
-        guard expired > 0, save(next) else { return }
-        recordMessage = "有 \(expired) 笔超过 7 天未确认，请在手机核对。"
+        if expired > 0 && !save(next) { recordMessage = "未能保存核对提示，请重试。" }
+    }
+
+    func confirmReview() {
+        guard var next = outbox, next.reviewMessage != nil else { return }
+        next.confirmReview()
+        if !save(next) { recordMessage = "未能保存核对结果，请重试。" }
     }
 
     private func scheduleRecordRetry() {
@@ -122,10 +144,12 @@ final class WatchSnapshotReceiver: NSObject, ObservableObject, WCSessionDelegate
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         guard let receipt = WatchReceipt.decode(userInfo[WatchReceipt.key] as? Data) else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.expireRecords(at: Date())
-            guard var next = self.outbox, let event = next.receive(receipt), self.save(next) else { return }
+            guard let self, var next = self.outbox else { return }
+            let expired = next.removeExpired(at: Date())
+            let received = next.receive(receipt)
+            guard expired > 0 || received != nil, self.save(next) else { return }
             self.scheduleRecordRetry()
+            guard let event = received else { return }
             self.recordMessage = receipt.accepted ? "手机已记录：\(event.title)" : "手机未接收：\(event.title)，请核对时间。"
         }
     }

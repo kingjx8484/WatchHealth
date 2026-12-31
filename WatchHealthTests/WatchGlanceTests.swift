@@ -276,6 +276,43 @@ final class WatchGlanceTests: XCTestCase {
         XCTAssertEqual(WatchPublication(empty, after: .clear(at: now, reason: "failed"), observer: true, at: later), .send(empty))
     }
 
+    func testRepublishedSleepGoalCannotMoveReportAcrossLocalMidnight() throws {
+        var east = calendar
+        east.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let read = try XCTUnwrap(east.date(from: DateComponents(year: 2026, month: 12, day: 30, hour: 7, minute: 30)))
+        let sent = read.addingTimeInterval(7200)
+        let start = try XCTUnwrap(east.date(from: DateComponents(year: 2026, month: 12, day: 29, hour: 20)))
+        let night = SleepSummary(segments: [.init(stage: .asleepCore, start: start, end: start.addingTimeInterval(21600))],
+                                 within: DateInterval(start: start.addingTimeInterval(-3600), end: read))
+        let report = RecoveryReport(newestFirst: [NightReading(seconds: 21600)], sleepSummaries: [night])
+        var values = TodayReadings()
+        values.prepare(for: DashboardDay(at: read, calendar: east), access: .requested)
+        values.dashboard = Dashboard(recovery: report, readAt: read)
+        for identifier in [HKQuantityTypeIdentifier.stepCount, .restingHeartRate] {
+            values.snapshots[identifier.rawValue] = MetricSnapshot(latest: .empty, today: .empty)
+        }
+        var goals = DailyGoals()
+        goals[.sleep] = 360
+        let first = try XCTUnwrap(WatchSnapshot(readings: values, access: .requested, at: read, calendar: east, goals: goals))
+        goals[.sleep] = 480
+        let updated = try XCTUnwrap(WatchSnapshot(readings: values, access: .requested, at: sent, calendar: east, goals: goals))
+        XCTAssertEqual(first.sleepScore, 80)
+        XCTAssertEqual(updated.sleepScore, 68)
+        XCTAssertEqual(WatchPublication(updated, after: first, observer: true, at: sent, calendar: east), .send(updated))
+        let saved = try XCTUnwrap(WatchSnapshot.decode(try updated.encoded(), at: sent))
+        XCTAssertEqual(saved.reportingDay, "2026-12-30")
+        XCTAssertTrue(saved.isVisible(at: sent, calendar: east))
+        XCTAssertFalse(saved.isVisible(at: sent, calendar: calendar))
+        let plan = WatchComplicationTimeline(snapshot: saved, at: sent, calendar: calendar)
+        let entry = try XCTUnwrap(plan.entries.first)
+        XCTAssertNil(entry.score)
+        XCTAssertNil(entry.summary)
+        XCTAssertNil(entry.timeLabel)
+        XCTAssertFalse(entry.rectangularLabel.contains("68"))
+        XCTAssertNil(plan.nextReload)
+        XCTAssertNil(plan.relevanceInterval)
+    }
+
     func testConfirmedSleepGoalUsesSameNightAsPhoneWithoutMovingReadTime() throws {
         let start = now.addingTimeInterval(-10 * 3600)
         let night = SleepSummary(segments: [.init(stage: .asleepCore, start: start, end: start.addingTimeInterval(6 * 3600))],
@@ -410,6 +447,83 @@ final class WatchGlanceTests: XCTestCase {
                                                        pending: [identifier]))
             XCTAssertEqual(pending, .clear(at: now, reason: "pending"), identifier)
         }
+    }
+
+    func testMoveTimePacketsPreserveTinyPositiveWithAndWithoutGoal() throws {
+        let cases: [(Double?, String?, String)] = [
+            (nil, nil, "—"), (0, "活动 0 分钟", "0"), (0.25, "活动不足 1 分钟", "不足1"), (12, "活动 12 分钟", "12")
+        ]
+        let goals: [Double?] = [nil, 0, 30]
+        for goal in goals {
+            for (minutes, expected, phone) in cases {
+                let source = ActivityReadings(usesMoveTime: true, moveMinutes: minutes, moveMinuteGoal: goal)
+                let rings = source.rings(energy: nil, exercise: nil)
+                XCTAssertEqual(MetricFormatter.progressValue(rings.move), phone)
+                let packet = try XCTUnwrap(WatchSnapshot(readings: readings(Dashboard(activity: source)), access: .requested,
+                                                          at: now, calendar: calendar))
+                let decoded = try XCTUnwrap(WatchSnapshot.decode(try packet.encoded(), at: now))
+                XCTAssertEqual(decoded, packet)
+                XCTAssertEqual(decoded.activity?.moveText, expected)
+                XCTAssertEqual(decoded.accessoryReadings?.summary, expected)
+                XCTAssertEqual(decoded.activity?.moveBelowUnit == true, minutes == 0.25)
+                XCTAssertEqual(decoded.activity?.hasProgress == true, goal == 30 && minutes != nil)
+                XCTAssertEqual(decoded.activity?.move, rings.move.fraction)
+                if minutes == nil { XCTAssertNil(decoded.activity) }
+            }
+        }
+    }
+
+    func testLegacyMoveZeroAndPositiveFractionAndInvalidPrecisionMarker() throws {
+        var packet = WatchSnapshot.clear(at: now)
+        for fraction: Double? in [nil, 0, 0.001] {
+            packet.activity = WatchActivity(move: fraction, exercise: nil, stand: nil, moveValue: 0,
+                                            usesMoveTime: true, hasReference: false)
+            let legacy = try XCTUnwrap(WatchSnapshot.decode(try packet.encoded(), at: now))
+            XCTAssertNil(legacy.activity?.moveBelowUnit)
+            XCTAssertEqual(legacy.activity?.moveText, fraction == 0.001 ? "活动不足 1 分钟" : "活动 0 分钟")
+        }
+        packet.activity = WatchActivity(move: nil, exercise: nil, stand: nil, moveValue: 12,
+                                        usesMoveTime: true, hasReference: false, moveBelowUnit: true)
+        XCTAssertNil(WatchSnapshot.decode(try packet.encoded(), at: now))
+    }
+
+    func testStandingOnlyReferenceIsVisibleInGlanceBothRectanglesAndVoiceOver() throws {
+        func snapshot(goal: Double?) throws -> WatchSnapshot {
+            let source = ActivityReadings(hours: 6, hourGoal: goal)
+            let packet = try XCTUnwrap(WatchSnapshot(readings: readings(Dashboard(activity: source)), access: .requested,
+                                                      at: now, calendar: calendar))
+            return try XCTUnwrap(WatchSnapshot.decode(try packet.encoded(), at: now))
+        }
+        let reference = try snapshot(goal: nil)
+        let actual = try snapshot(goal: 12)
+        XCTAssertEqual(reference.partialReading, "站立 50%（参考）")
+        XCTAssertEqual(actual.partialReading, "站立 50%")
+        let fallback = WatchComplicationTimeline(snapshot: reference, at: now, calendar: calendar)
+        let system = WatchComplicationTimeline(snapshot: actual, at: now, calendar: calendar)
+        let entry = try XCTUnwrap(fallback.entries.first)
+        XCTAssertEqual(entry.readings?.first, "站立 50%（参考）")
+        XCTAssertEqual(entry.compactRectangularText, "站立50%（参考）")
+        XCTAssertEqual(system.entries.first?.compactRectangularText, "站立50%")
+        XCTAssertTrue(entry.rectangularLabel.contains("活动 暂无，锻炼 暂无，站立 50%，采用参考目标"))
+        XCTAssertFalse(try XCTUnwrap(system.entries.first).rectangularLabel.contains("参考"))
+        XCTAssertTrue(system.requiresReload(comparedTo: fallback))
+    }
+
+    func testMixedRingSummaryKeepsTrueZeroAndTinyFractionWithoutGuessingReferenceRing() throws {
+        let rings = WatchActivity(move: nil, exercise: 0, stand: 0.001, moveValue: nil,
+                                  usesMoveTime: false, hasReference: true)
+        let labels = try XCTUnwrap(rings.ringReadings)
+        XCTAssertEqual(labels.first, "锻炼 0%（含参考）")
+        XCTAssertEqual(labels.second, "站立 不足 1%")
+        XCTAssertEqual(labels.compact, "锻炼0%等（含参考）")
+        XCTAssertEqual(labels.spoken, "活动 暂无，锻炼 0%，站立 不足 1%，部分圆环采用参考目标")
+        let missing = WatchActivity(move: nil, exercise: nil, stand: nil, moveValue: nil,
+                                    usesMoveTime: false, hasReference: true)
+        XCTAssertNil(missing.ringReadings)
+        let steps = WatchSnapshot(recoveryScore: nil, state: nil, sleepMinutes: nil, steps: 0,
+                                  updatedAt: now, schemaVersion: 2, activity: rings)
+        XCTAssertEqual(steps.partialReading, "0 步")
+        XCTAssertNil(steps.accessoryReadings?.spoken)
     }
 
     func testMissingMoveGoalDoesNotDrawZeroProgressOrRoundUpToCompletion() throws {

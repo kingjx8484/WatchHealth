@@ -75,6 +75,8 @@ struct WatchStatusView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else if let reading = snapshot.partialReading {
                 Text(reading).font(.footnote.bold()).foregroundStyle(.mint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(Text(snapshot.accessoryReadings?.spoken ?? reading))
             }
         }
     }
@@ -115,7 +117,9 @@ struct WatchStatusView: View {
                 }
                 .frame(width: 70, height: 70).padding(3).accessibilityHidden(true)
             }
-            if let value = activity.moveText { Text(value).font(.headline) }
+            if let value = activity.moveText {
+                Text(value).font(.headline).fixedSize(horizontal: false, vertical: true)
+            }
             if activity.hasProgress { Text(activity.ringText).font(.body).fixedSize(horizontal: false, vertical: true) }
             if activity.hasReference { note("部分圆环采用参考目标。") }
         }

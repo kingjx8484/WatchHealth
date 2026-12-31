@@ -11,6 +11,7 @@ struct CheckIns: Codable, Equatable {
     private let legacyCapacity: Int
     private var drinks: [Drink] = []
     private var received: Set<UUID> = []
+    private var receivedEvents: [WatchCheckIn]?
     private(set) var breaths: Int
 
     init(cups: Int = 0, breaths: Int = 0, legacyCapacity: Int = WaterServing.standard) {
@@ -30,6 +31,11 @@ struct CheckIns: Codable, Equatable {
             guard WaterServing.range.contains(drink.milliliters), drink.occurredAt.timeIntervalSinceReferenceDate.isFinite else { return nil }
             if let previous, drink.occurredAt < previous { return nil }
             previous = drink.occurredAt
+        }
+        var verified: Set<UUID> = []
+        for event in entries.receivedEvents ?? [] {
+            guard event.payloadZone != nil, entries.received.contains(event.eventID),
+                  verified.insert(event.eventID).inserted else { return nil }
         }
         return entries
     }
@@ -61,9 +67,22 @@ struct CheckIns: Codable, Equatable {
 
     mutating func finishBreathing() { if breaths < Int.max { breaths += 1 } }
 
+    enum Admission { case insert, replay, conflict, reject }
+
+    func admission(for event: WatchCheckIn, at now: Date) -> Admission {
+        guard event.payloadZone != nil else { return .reject }
+        if received.contains(event.eventID) {
+            return receivedEvents?.contains(event) == true ? .replay : .conflict
+        }
+        return event.validatedZone(at: now) == nil ? .reject : .insert
+    }
+
     mutating func merge(_ event: WatchCheckIn, at now: Date) -> Bool {
-        guard event.validatedZone(at: now) != nil else { return false }
-        if received.contains(event.eventID) { return true }
+        switch admission(for: event, at: now) {
+        case .replay: return true
+        case .conflict, .reject: return false
+        case .insert: break
+        }
         switch event.kind {
         case .water:
             guard let amount = event.milliliters, cups < Int.max else { return false }
@@ -73,14 +92,13 @@ struct CheckIns: Codable, Equatable {
             finishBreathing()
         }
         received.insert(event.eventID)
+        if receivedEvents == nil { receivedEvents = [] }
+        receivedEvents?.append(event)
         return true
     }
 
     static func dayKey(at date: Date, timeZone: TimeZone) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return "WatchHealth.daily.\(parts.year ?? 0)-\(parts.month ?? 0)-\(parts.day ?? 0)"
+        "WatchHealth.daily." + WatchReportingDay.key(at: date, timeZone: timeZone)
     }
 }
 
@@ -149,11 +167,22 @@ final class DailyLog {
     }
 
     func receive(_ event: WatchCheckIn, at now: Date) -> WatchReceipt? {
-        guard let zone = event.validatedZone(at: now) else { return WatchReceipt(eventID: event.eventID, accepted: false) }
+        let rejected = WatchReceipt(eventID: event.eventID, accepted: false)
+        guard let zone = event.payloadZone else { return rejected }
         let key = CheckIns.dayKey(at: event.occurredAt, timeZone: zone)
-        guard var entries = storedCounts(for: key), entries.merge(event, at: now), save(entries, for: key) else {
+        guard var entries = storedCounts(for: key) else {
             if key == loadedKey { counts = nil }
             return nil
+        }
+        switch entries.admission(for: event, at: now) {
+        case .reject: return rejected
+        case .conflict: return nil
+        case .replay: break
+        case .insert:
+            guard entries.merge(event, at: now), save(entries, for: key) else {
+                if key == loadedKey { counts = nil }
+                return nil
+            }
         }
         return WatchReceipt(eventID: event.eventID, accepted: true)
     }

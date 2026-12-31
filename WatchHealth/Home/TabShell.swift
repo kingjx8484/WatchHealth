@@ -159,8 +159,8 @@ struct HealthAccessPanel: View {
 
     var body: some View {
         let state = model.authorization
-        AuthorizationCard(state: state, onReadStatus: onReadStatus) {
-            Task { await model.refresh(requestAccess: state.requestsAuthorization) }
+        AuthorizationCard(state: state, onReadStatus: onReadStatus) { requestAccess in
+            Task { await model.refresh(requestAccess: requestAccess) }
         }
     }
 }

@@ -76,9 +76,11 @@ struct TodayReadings {
 extension WatchActivity {
     init?(rings: ActivityRings) {
         let hasReference = [rings.move, rings.exercise, rings.stand].contains { $0.value != nil && $0.isReference }
+        let value = rings.move.value
+        let rounded = value.flatMap { Int(exactly: $0.rounded()) }
         self.init(move: rings.move.fraction, exercise: rings.exercise.fraction, stand: rings.stand.fraction,
-                  moveValue: rings.move.value.flatMap { Int(exactly: $0.rounded()) },
-                  usesMoveTime: rings.usesMoveTime, hasReference: hasReference)
+                  moveValue: rounded, usesMoveTime: rings.usesMoveTime, hasReference: hasReference,
+                  moveBelowUnit: (value ?? 0) > 0 && rounded == 0 ? true : nil)
         guard isValid else { return nil }
     }
 }
@@ -114,7 +116,8 @@ extension WatchSnapshot {
         self.init(recoveryScore: report.score, state: stateAvailable ? cards.state : nil,
                   sleepMinutes: report.night.seconds.flatMap { MetricFormatter.wholeMinutes($0) },
                   steps: steps.flatMap { Int(exactly: $0.rounded()) },
-                  updatedAt: now, schemaVersion: 2, readAt: dashboard.readAt)
+                  updatedAt: now, schemaVersion: 2, readAt: dashboard.readAt,
+                  reportingDay: WatchReportingDay.key(at: day.start, timeZone: day.timeZone))
         if !ongoing, report.night.seconds != nil {
             sleepScore = SleepData(summaries: report.recentSleep).score(goal: goals.sleep, calendar: calendar)?.total
         }
@@ -150,7 +153,7 @@ struct TodayLayout {
     let showsSummary: Bool
     let sections: [Section]
 
-    init(cards: TodayCards, hasPendingTypes: Bool, syncMessage: String?,
+    init(cards: TodayCards, hasPendingTypes: Bool, syncMessage: String?, deliveryRetryMessage: String? = nil,
          preferences: TodayCardPreferences = TodayCardPreferences()) {
         showsSummary = cards.readings.hasReadableContent
         let quickRecordsVisible = !preferences.hidden.contains(.quickRecords)
@@ -167,10 +170,14 @@ struct TodayLayout {
                 if cards.refreshing || (!hasPendingTypes && cards.readings.dashboard == nil) {
                     first = .loading("正在读取健康记录…")
                 } else {
-                    first = hasPendingTypes && !cards.readings.hasReadFailures ? .connection : .accessGuide
+                    first = .accessGuide
                 }
             }
-            sections = showQuickRecords ? [first, .quickRecords] : [first]
+            var emptySections: [Section] = showQuickRecords ? [first, .quickRecords] : [first]
+            if cards.access == .requested, !cards.refreshing, cards.readings.dashboard != nil, let deliveryRetryMessage {
+                emptySections.insert(.retry(deliveryRetryMessage), at: 0)
+            }
+            sections = emptySections
             return
         }
         var content = preferences.order.compactMap { card -> Section? in
@@ -190,7 +197,7 @@ struct TodayLayout {
         } else if cards.readings.hasReadFailures && !cards.refreshing && preferences.hidden.contains(where: { $0 != .quickRecords }) {
             content.insert(.retry("部分健康记录读取失败，请解锁后下拉重试。"), at: 0)
         }
-        if let syncMessage { content.insert(.retry(syncMessage), at: 0) }
+        if let message = syncMessage ?? deliveryRetryMessage { content.insert(.retry(message), at: 0) }
         sections = content
     }
 }

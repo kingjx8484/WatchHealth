@@ -10,7 +10,8 @@ struct HomeView: View {
                                refreshing: model.isRefreshing, counts: model.log.counts,
                                goals: model.goals.values, pendingReadIDs: model.manager?.pendingReadIDs ?? [])
         let layout = TodayLayout(cards: cards, hasPendingTypes: !cards.pendingReadIDs.isEmpty,
-                                 syncMessage: model.syncMessage, preferences: model.todayCardPreferences)
+                                 syncMessage: model.syncMessage, deliveryRetryMessage: model.deliveryRetryMessage,
+                                 preferences: model.todayCardPreferences)
         DashboardPage(tab: .today) {
             RecoveryHeader(date: model.log.date, cards: cards, showsSummary: layout.showsSummary)
         } content: {

@@ -35,7 +35,8 @@ enum BedtimeSuggestion: Equatable {
     static let minimumNights = 3
     static let insufficient = BedtimeSuggestion.unavailable("近 \(SleepDebt.windowNights) 晚至少要有 \(minimumNights) 晚睡眠分期，才能估算入睡时间。")
 
-    init?(debt: SleepDebt?, through day: Date, at now: Date, wakeGoal: WakeGoal, calendar: Calendar) {
+    init?(debt: SleepDebt?, through day: Date, at now: Date, wakeGoal: WakeGoal, calendar: Calendar,
+          tonightOngoing: QueryResult<Bool> = .empty) {
         guard let debt, day.timeIntervalSinceReferenceDate.isFinite, now.timeIntervalSinceReferenceDate.isFinite,
               calendar.isDate(day, inSameDayAs: now),
               let tomorrow = calendar.dateInterval(of: .day, for: now)?.end else { return nil }
@@ -58,7 +59,14 @@ enum BedtimeSuggestion: Equatable {
             self = .unavailable("调钟会让入睡时刻重复，今晚暂不估算。")
             return
         }
-        self = BedtimeSuggestion.estimate(bedtime: bedtime, wake: wake).asOf(now)
+        let suggestion = BedtimeSuggestion.estimate(bedtime: bedtime, wake: wake).asOf(now)
+        if case .estimate = suggestion, tonightOngoing.didFail {
+            self = .unavailable("今晚的睡眠记录读取失败，请下拉刷新后再查看入睡建议。")
+        } else if case .estimate = suggestion, tonightOngoing.payload == true {
+            self = .unavailable("今晚的睡眠仍在记录，暂不建议入睡时刻。")
+        } else {
+            self = suggestion
+        }
     }
 
     private var expires: Date? {

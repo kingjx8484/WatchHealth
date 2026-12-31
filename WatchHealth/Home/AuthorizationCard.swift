@@ -12,8 +12,13 @@ struct AuthorizationState: Equatable {
     var needsGuide: Bool { hasPendingTypes || access != .requested || (!isRefreshing && readableCount == 0) }
     var canRequest: Bool { !isRefreshing && (access == .needsRequest || access == .failed || access == .requested) }
     var requestsAuthorization: Bool { access == .needsRequest || (access == .requested && hasPendingTypes) }
+    var finishedRequests: Bool { access == .requested && !hasPendingTypes }
     var showsManagement: Bool { access == .requested && (connected || needsGuide) }
     var showsReadRetry: Bool { access == .requested && hasReadFailures && !isRefreshing }
+
+    func remainingSelection(_ selected: Set<String>, pending: Set<String>) -> Set<String> {
+        requestsAuthorization ? selected.intersection(pending) : []
+    }
 
     var status: String {
         switch access {
@@ -66,6 +71,7 @@ extension AuthorizationState {
     }
 }
 
+@MainActor
 struct AuthorizationCard: View {
     @State private var expanded = false
     let state: AuthorizationState
@@ -84,6 +90,7 @@ struct AuthorizationCard: View {
                     }
                 }
                 Text(state.message).font(.body).foregroundStyle(HealthStyle.muted).fixedSize(horizontal: false, vertical: true)
+                ReadRequestWarning()
                 if state.showsReadRetry {
                     Button { onAction(false) } label: {
                         Label("重试读取健康记录", systemImage: "arrow.clockwise")
@@ -128,7 +135,7 @@ struct AuthorizationCard: View {
 
     private var requestButton: some View {
         Button { onAction(state.requestsAuthorization) } label: {
-            Text(state.requestsAuthorization ? "请求读取授权" : "重新检查读取权限")
+            Text(state.requestsAuthorization ? "分步选择读取项目" : "重新检查读取权限")
                 .font(.headline).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 44)
         }

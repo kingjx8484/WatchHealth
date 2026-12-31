@@ -39,6 +39,11 @@ struct TrendReadings {
             return GoalProgress(value, goal: Double(goal)).achieved
         }
 
+        var exerciseDay: Date? {
+            guard goal != nil, DashboardMath.positive(value) != nil else { return nil }
+            return day
+        }
+
         var reading: (number: String, detail: String)? {
             guard let value else { return nil }
             var number = MetricFormatter.trendNumber(value)

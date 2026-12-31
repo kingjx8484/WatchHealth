@@ -41,6 +41,13 @@ extension HealthKitManager {
         }
     }
 
+    func tonightOngoing(in window: DateInterval, at now: Date) async -> QueryResult<Bool> {
+        await result {
+            let tonight = try await sleepSummaries(in: [window], at: now)
+            return tonight.first?.isOngoing
+        }
+    }
+
     func sleepData(mode: SleepMode, day: Date, at now: Date, calendar: Calendar) async -> QueryResult<SleepData> {
         await result {
             let windows = mode.windows(for: day, at: now, calendar: calendar)
@@ -49,10 +56,7 @@ extension HealthKitManager {
             guard !summaries.isEmpty else { return nil }
             var data = SleepData(summaries: summaries, mode: mode)
             if let window = data.tonightWindow(through: day, at: now, calendar: calendar) {
-                data.tonightOngoing = await result {
-                    let tonight = try await sleepSummaries(in: [window], at: now)
-                    return tonight.first?.isOngoing
-                }
+                data.tonightOngoing = await tonightOngoing(in: window, at: now)
                 try Task.checkCancellation()
             }
             return data

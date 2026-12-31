@@ -95,11 +95,6 @@ struct WatchPublicationQueue {
         }
     }
 
-    mutating func didSubmit() {
-        submitted = true
-        replace(nil)
-    }
-
     static func contextSnapshot(_ data: Data?) -> WatchSnapshot? {
         guard let data, let raw = try? JSONDecoder().decode(WatchSnapshot.self, from: data) else { return nil }
         return WatchSnapshot.decode(data, at: raw.updatedAt)

@@ -34,17 +34,25 @@ extension ActivityReadings {
 }
 
 extension Dashboard {
+    static func canCompareNightResting(newestFirst nights: [SleepSummary]) -> Bool {
+        guard let current = nights.first, current.recordedSleepDuration != nil, !current.isOngoing else { return false }
+        let history = nights.dropFirst().prefix(RecoveryReport.historyDays)
+        return history.compactMap(\.recordedSleepDuration).count >= VitalComparison.minimumNights
+    }
+
     static func aggregateRecovery(
         sleep: QueryResult<[SleepSummary]>, hrv: QueryResult<[TimedReading]> = .empty,
-        heartRate: QueryResult<[TimedReading]> = .empty
+        heartRate: QueryResult<[TimedReading]> = .empty, restingHeartRate: QueryResult<[TimedReading]> = .empty
     ) -> (RecoveryReport, Set<String>) {
         var failed: Set<String> = []
         if sleep.didFail { failed.insert(HealthMetric.sleep.id) }
         if hrv.didFail { failed.insert(HKQuantityTypeIdentifier.heartRateVariabilitySDNN.rawValue) }
         if heartRate.didFail { failed.insert(HKQuantityTypeIdentifier.heartRate.rawValue) }
+        if restingHeartRate.didFail { failed.insert(HKQuantityTypeIdentifier.restingHeartRate.rawValue) }
         let nights = sleep.payload ?? []
         let records = NightReading.aggregate(nights: nights, hrv: hrv.payload ?? [], heartRate: heartRate.payload ?? [])
-        return (RecoveryReport(newestFirst: records, sleepSummaries: nights), failed)
+        return (RecoveryReport(newestFirst: records, sleepSummaries: nights,
+                               restingHeartRate: restingHeartRate.payload ?? []), failed)
     }
 }
 
@@ -73,8 +81,14 @@ extension HealthKitManager {
             }
         }
         let (report, failed) = await recovery
-        return await Dashboard(recovery: report, history: history, activity: activity,
-                               failedHistory: failedHistory, failedRecovery: failed, readAt: now, stress: stress)
+        var dashboard = await Dashboard(recovery: report, history: history, activity: activity,
+                                        failedHistory: failedHistory, failedRecovery: failed, readAt: now, stress: stress)
+        if !Task.isCancelled, !pendingReadIDs.contains(HealthMetric.sleep.id),
+           let window = SleepData(summaries: report.recentSleep).tonightWindow(through: now, at: now, calendar: .current,
+                                                                              minimumNights: 1) {
+            dashboard.tonightOngoing = await tonightOngoing(in: window, at: now)
+        }
+        return dashboard
     }
 
     private func recoveryReport(at now: Date) async -> (RecoveryReport, Set<String>) {
@@ -87,9 +101,15 @@ extension HealthKitManager {
         let interval = DateInterval(start: start, end: end)
         async let hrv = readings(.heartRateVariabilitySDNN, unit: .milliseconds, in: interval)
         async let pulse = readings(.heartRate, unit: .perMinute, in: interval)
+        let resting: QueryResult<[TimedReading]>
+        if Dashboard.canCompareNightResting(newestFirst: nights), canQuery(HKQuantityType(.restingHeartRate)) {
+            resting = await readings(.restingHeartRate, unit: .perMinute, in: interval)
+        } else {
+            resting = .empty
+        }
         let samples = await (hrv, pulse)
         guard !Task.isCancelled else { return (RecoveryReport(), []) }
-        return Dashboard.aggregateRecovery(sleep: result, hrv: samples.0, heartRate: samples.1)
+        return Dashboard.aggregateRecovery(sleep: result, hrv: samples.0, heartRate: samples.1, restingHeartRate: resting)
     }
 
     func readings(

@@ -188,8 +188,8 @@ enum SleepEvidence: Hashable {
 struct SleepGoal: Sendable {
     static let key = "WatchHealth.sleepGoalMinutes"
     static let defaultMinutes = 420
-    static let range = 300...540
-    static let step = 30
+    static let range = SleepDebtLimits.goalRange
+    static let step = SleepDebtLimits.goalStep
     static let choices = Array(stride(from: range.lowerBound, through: range.upperBound, by: step))
     let minutes: Int
     var hours: Double { Double(minutes) / 60 }
@@ -339,8 +339,8 @@ struct SleepStages: Sendable {
 }
 
 struct SleepDebt: Sendable {
-    static let windowNights = 7
-    static let ceiling = 540
+    static let windowNights = SleepDebtLimits.windowNights
+    static let ceiling = SleepDebtLimits.ceiling
     let recordedNights: Int
     let missingMinutes: Int
     let suggestedMinutes: Int
@@ -348,7 +348,8 @@ struct SleepDebt: Sendable {
     let capped: Bool
     let deficitSeconds: TimeInterval
     var hasDeficit: Bool { deficitSeconds > 0 }
-    var missingLabel: String { hasDeficit && deficitSeconds < 60 ? "不足 1 分钟" : "\(missingMinutes) 分钟" }
+    var underMinute: Bool { hasDeficit && deficitSeconds < 60 }
+    var missingLabel: String { underMinute ? "不足 1 分钟" : "\(missingMinutes) 分钟" }
 
     init?(newestFirst seconds: [TimeInterval?], goal: SleepGoal) {
         let recorded = seconds.prefix(Self.windowNights).compactMap { DashboardMath.positive($0) }
@@ -391,7 +392,6 @@ struct SleepDebtSummary {
         }
         let unrecorded = SleepDebt.windowNights - debt.recordedNights
         excluded = unrecorded > 0 ? "其余 \(unrecorded) 晚未计入" : nil
-        let underMinute = debt.hasDeficit && debt.deficitSeconds < 60
         missing = debt.missingLabel
         if isToday && debt.recordedNights < BedtimeSuggestion.minimumNights {
             estimate = nil
@@ -401,7 +401,7 @@ struct SleepDebtSummary {
         estimate = MetricFormatter.duration(Double(debt.suggestedMinutes) * 60)
         if !debt.hasDeficit {
             message = "有记录的夜晚均达到目标。"
-        } else if underMinute {
+        } else if debt.underMinute {
             message = "待补时长不足 1 分钟，估算时按整分钟取整。"
         } else if debt.capped {
             message = "估算时长最多为 9 小时，不必一晚补足。"

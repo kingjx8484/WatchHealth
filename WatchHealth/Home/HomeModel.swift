@@ -3,14 +3,13 @@ import HealthKit
 import Observation
 
 struct RefreshQueue {
-    enum Intent { case refresh, requestAccess }
-    private(set) var pending: Intent?
+    private(set) var pending: Set<String>?
 
-    mutating func enqueue(requestAccess: Bool) {
-        if pending != .requestAccess { pending = requestAccess ? .requestAccess : .refresh }
+    mutating func enqueue(requesting identifiers: Set<String>) {
+        if pending == nil || !identifiers.isEmpty { pending = identifiers }
     }
 
-    mutating func take() -> Intent? {
+    mutating func take() -> Set<String>? {
         defer { pending = nil }
         return pending
     }
@@ -58,15 +57,15 @@ final class RefreshCoordinator {
     var isRunning: Bool { worker != nil }
     var hasPending: Bool { queue.pending != nil }
 
-    func submit(requestAccess: Bool, refresh: @escaping @MainActor @Sendable (Bool) async -> Void) async {
-        queue.enqueue(requestAccess: requestAccess)
+    func submit(requesting identifiers: Set<String> = [], refresh: @escaping @MainActor @Sendable (Set<String>) async -> Void) async {
+        queue.enqueue(requesting: identifiers)
         if let worker {
             await worker.value
             return
         }
         let task = Task<Void, Never> { @MainActor [self] in
-            while !Task.isCancelled, let intent = queue.take() {
-                await refresh(intent == .requestAccess)
+            while !Task.isCancelled, let requested = queue.take() {
+                await refresh(requested)
             }
             if !Task.isCancelled { worker = nil }
         }
@@ -129,6 +128,8 @@ final class HomeModel {
     private(set) var manager: HealthKitManager? = HealthKitManager()
     let log = DailyLog()
     let goals = GoalPreferences()
+    let waterReminders: WaterReminders
+    let celebrations = GoalCelebrations()
     var todayCardPreferences = TodayCardPreferences.load() {
         didSet { todayCardPreferences.save() }
     }
@@ -165,10 +166,22 @@ final class HomeModel {
     private(set) var generation = 0
     private var revisions: [String: Int] = [:]
     private(set) var access: HealthAccess = .checking
+    var showsReadGuide = false
+    private(set) var readRequestFailed = false
     var currentReadings: TodayReadings { readings.visible(for: DashboardDay(at: Date()), access: access) }
     var snapshots: [String: MetricSnapshot] { readings.snapshots }
     var isRefreshing: Bool { refreshes.isRunning }
     private var hasSyncFailures: Bool { !failedSyncs.isSubset(of: manager?.pendingReadIDs ?? []) }
+
+    init() {
+        waterReminders = WaterReminders(log: log, goals: goals)
+        log.onUnavailable = { [weak self] in self?.refreshWaterState() }
+        log.onCommit = { [weak self] day, before, after in
+            guard let self else { return }
+            self.celebrations.committed(day: day, before: before, after: after, goals: self.goals.values)
+            if before.cups != after.cups { self.refreshWaterState() }
+        }
+    }
 
     var syncMessage: String? {
         if hasSyncFailures { return "部分指标未能同步，请解锁设备后下拉重试。" }
@@ -191,6 +204,11 @@ final class HomeModel {
     }
 
     var needsAccessGuide: Bool { authorization.needsGuide }
+
+    var readStatus: HealthReadStatus {
+        HealthReadStatus(access: access, pending: manager?.pendingReadIDs ?? [], readings: currentReadings,
+                         isRefreshing: isRefreshing)
+    }
 
     func setBackgroundEnabled(_ enabled: Bool) async {
         guard !updatingDelivery, let manager, !enabled || access == .requested else { return }
@@ -278,19 +296,35 @@ final class HomeModel {
         let dashboard = await manager.dashboard(at: Date())
         guard !Task.isCancelled, revision == reports[.dashboard], canPublish(startedIn) else { return }
         readings.dashboard = dashboard
-        if watchGate.finishDashboard(revision: revision) { publishWatchSnapshot() }
+        if watchGate.finishDashboard(revision: revision) { publishCompletedReport() }
     }
 
-    private func publishWatchSnapshot() {
-        guard let snapshot = WatchSnapshot(readings: readings, access: access, at: Date(), goals: goals.values,
-                                           pending: manager?.pendingReadIDs ?? []) else { return }
+    private func publishCompletedReport() {
+        let now = Date()
+        let cards = TodayCards(readings: readings, day: DashboardDay(at: now), access: access, refreshing: false,
+                               counts: nil, goals: goals.values, pendingReadIDs: manager?.pendingReadIDs ?? [])
+        celebrations.report(cards, at: now)
+        publishSnapshot()
+    }
+
+    private func publishSnapshot() {
+        let now = Date()
+        let snapshot: WatchSnapshot
+        if access == .requested {
+            guard let report = WatchSnapshot(readings: readings, access: access, at: now, goals: goals.values,
+                                             pending: manager?.pendingReadIDs ?? []) else { return }
+            snapshot = report
+        } else {
+            snapshot = .clear(for: access, at: now)
+        }
+        WidgetSnapshotStore.publish(snapshot)
         watchSender.send(snapshot)
     }
 
     func confirmGoal(_ change: GoalChange) {
         guard change.canConfirm(in: goals.values) else { return }
         goals.confirm(change)
-        if change.setting == .sleep, watchGate.isReady(revision: reports[.dashboard]) { publishWatchSnapshot() }
+        if change.setting == .sleep, watchGate.isReady(revision: reports[.dashboard]) { publishSnapshot() }
     }
 
     func prepareWatch() {
@@ -299,6 +333,12 @@ final class HomeModel {
 
     func publishWater() {
         watchSender.publishWater()
+        refreshWaterState()
+    }
+
+    private func refreshWaterState() {
+        celebrations.reconcileWater(waterReminders.today)
+        waterReminders.refresh()
     }
 
     func changeDrink(_ milliliters: Int?) {
@@ -307,7 +347,7 @@ final class HomeModel {
             if let milliliters { counts.drink(milliliters, at: now) }
             else { counts.undoDrink() }
         }
-        publishWater()
+        watchSender.publishWater()
     }
 
     private func scheduleWatchDependencies() {
@@ -326,7 +366,7 @@ final class HomeModel {
                 await self.loadSnapshot(metric, using: manager)
             }
             guard !Task.isCancelled, self.canPublish(startedIn), revision == self.reports[.dashboard] else { return }
-            if self.watchGate.finishMetrics(currentRevision: revision) { self.publishWatchSnapshot() }
+            if self.watchGate.finishMetrics(currentRevision: revision) { self.publishCompletedReport() }
         }
     }
 
@@ -357,20 +397,26 @@ final class HomeModel {
         access = .checking
     }
 
-    func refresh(requestAccess: Bool = false) async {
+    func refresh(requesting identifiers: Set<String> = []) async {
         guard !Task.isCancelled else { return }
-        if requestAccess { passiveAccess.cancel() }
+        var selected = identifiers
+        if !identifiers.isEmpty {
+            selected = authorization.remainingSelection(identifiers, pending: manager?.pendingReadIDs ?? [])
+            guard !selected.isEmpty else { return }
+            passiveAccess.cancel()
+        }
         invalidateReadings(preservingWatchOrder: true)
-        log.load(at: Date())
+        let today = log.load(at: Date())
+        celebrations.beginDay(today)
         publishWater()
         guard let manager else {
             exports.finishSharing()
             access = .unavailable
-            watchSender.send(.clear(for: access, at: Date()))
+            publishSnapshot()
             return
         }
-        await refreshes.submit(requestAccess: requestAccess) { [self] request in
-            await refreshAll(using: manager, requestAccess: request)
+        await refreshes.submit(requesting: selected) { [self] requested in
+            await refreshAll(using: manager, requesting: requested)
         }
     }
 
@@ -378,25 +424,33 @@ final class HomeModel {
         readings.accepts(version, current: generation, access: access, today: DashboardDay(at: now))
     }
 
-    private func refreshAll(using source: HealthKitManager, requestAccess: Bool) async {
+    private func refreshAll(using source: HealthKitManager, requesting identifiers: Set<String>) async {
         let startedIn = generation
         if !backgroundEnabled && deliveryUnavailable {
             await updateDelivery(.disable, using: source)
             guard startedIn == generation, !Task.isCancelled else { return }
         }
         let status: ReadAuthorization
-        if requestAccess {
-            status = await source.accessStatus(requestAccess: true)
-        } else {
+        var requestFailed = false
+        if identifiers.isEmpty {
             status = await passiveAccess.start { await source.accessStatus() }.value
+        } else {
+            do {
+                status = try await source.requestReadAccess(identifiers)
+            } catch {
+                guard startedIn == generation, !Task.isCancelled else { return }
+                requestFailed = true
+                status = await source.accessStatus()
+            }
         }
         guard startedIn == generation, !Task.isCancelled else { return }
+        readRequestFailed = requestFailed
         let manager = applyAuthorization(status, to: source)
         access = status.access
         let now = Date()
         readings.prepare(for: DashboardDay(at: now), access: access)
         guard access == .requested else {
-            watchSender.send(.clear(for: access, at: now))
+            publishSnapshot()
             if backgroundEnabled {
                 delivery.stopObservers(using: manager)
                 pendingDelivery = access == .failed ? .enable : nil
@@ -435,7 +489,7 @@ final class HomeModel {
         if foregroundRevision != reports[.dashboard] {
             scheduleWatchDependencies()
         } else if watchGate.finishMetrics(currentRevision: foregroundRevision) {
-            publishWatchSnapshot()
+            publishCompletedReport()
         }
         maintenance = Task(priority: .utility) { @MainActor [self] in
             for metric in HealthMetric.all {

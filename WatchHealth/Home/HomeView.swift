@@ -45,8 +45,9 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 16) {
                 CardHeading(title: TodayLayout.connectionTitle, symbol: "heart.fill", color: HealthStyle.rose)
                 Text(message).font(.body).foregroundStyle(HealthStyle.muted)
+                ReadRequestWarning()
                 Button {
-                    Task { await model.refresh(requestAccess: true) }
+                    model.showsReadGuide = true
                 } label: {
                     Text(TodayLayout.connectionAction).font(.headline).foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)

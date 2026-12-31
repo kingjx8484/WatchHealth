@@ -77,14 +77,26 @@ struct HealthKitManager: Sendable {
         store = HKHealthStore()
     }
 
-    func accessStatus(requestAccess: Bool = false) async -> ReadAuthorization {
+    static func requestTypes(for selected: Set<String>, status: ReadAuthorization) -> Set<HKObjectType> {
+        guard status.access == .needsRequest || status.access == .requested else { return [] }
+        let pending = selected.intersection(status.pending)
+        return dashboardReadTypes.filter { pending.contains($0.identifier) }
+    }
+
+    func requestReadAccess(_ selected: Set<String>) async throws -> ReadAuthorization {
+        let checked = await accessStatus()
+        let types = Self.requestTypes(for: selected, status: checked)
+        guard !types.isEmpty else { return checked }
+        try Task.checkCancellation()
+        try await store.requestAuthorization(toShare: [], read: types)
+        try Task.checkCancellation()
+        return await accessStatus()
+    }
+
+    func accessStatus() async -> ReadAuthorization {
         let readTypes = Self.dashboardReadTypes
         do {
             try Task.checkCancellation()
-            if requestAccess {
-                try await store.requestAuthorization(toShare: [], read: readTypes)
-                try Task.checkCancellation()
-            }
             let status = try await store.statusForAuthorizationRequest(toShare: [], read: readTypes)
             switch status {
             case .shouldRequest:

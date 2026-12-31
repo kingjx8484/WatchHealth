@@ -8,9 +8,9 @@ struct MetricTrendChart: View {
     private let readings: TrendReadings
     @State private var selectedDay: Date?
 
-    init(trend: MetricTrend) {
+    init(trend: MetricTrend, exerciseGoal: Int? = nil) {
         self.trend = trend
-        readings = TrendReadings(days: trend.days, points: trend.points, unit: trend.unit)
+        readings = TrendReadings(days: trend.days, points: trend.points, unit: trend.unit, exerciseGoal: exerciseGoal)
     }
 
     private var showsBars: Bool {

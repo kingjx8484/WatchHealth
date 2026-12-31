@@ -85,6 +85,17 @@ extension WatchActivity {
     }
 }
 
+extension WatchNightBand {
+    init(_ status: VitalComparison.Status?) {
+        switch status {
+        case .below: self = .below
+        case .within: self = .within
+        case .above: self = .above
+        case .none: self = .unavailable
+        }
+    }
+}
+
 extension WatchSnapshot {
     static func clear(for access: HealthAccess, at now: Date) -> WatchSnapshot {
         switch access {
@@ -118,8 +129,22 @@ extension WatchSnapshot {
                   steps: steps.flatMap { Int(exactly: $0.rounded()) },
                   updatedAt: now, schemaVersion: 2, readAt: dashboard.readAt,
                   reportingDay: WatchReportingDay.key(at: day.start, timeZone: day.timeZone))
-        if !ongoing, report.night.seconds != nil {
-            sleepScore = SleepData(summaries: report.recentSleep).score(goal: goals.sleep, calendar: calendar)?.total
+        if !ongoing {
+            let sleep = SleepData(summaries: report.recentSleep)
+            if report.night.seconds != nil {
+                sleepScore = sleep.score(goal: goals.sleep, calendar: calendar)?.total
+                let blocked = pending.union(dashboard.failedRecovery)
+                nightHRVBand = blocked.contains(hrvID) ? .unavailable : WatchNightBand(report.nightHRVStatus)
+                nightPulseBand = blocked.contains(restingID) ? .unavailable : WatchNightBand(report.nightRestingStatus)
+            }
+            if !dashboard.tonightOngoing.didFail, dashboard.tonightOngoing.payload != true,
+               let debt = sleep.debt(goal: goals.sleep) {
+                sleepDebtNights = debt.recordedNights
+                sleepDebtMinutes = debt.missingMinutes
+                suggestedSleepMinutes = debt.suggestedMinutes
+                debtUnderMinute = debt.underMinute ? true : nil
+                suggestionCapped = debt.capped ? true : nil
+            }
         }
         sleepOngoing = ongoing ? true : nil
         recoveryBuilding = report.score != nil && cards.showsBuilding ? true : nil
@@ -132,7 +157,7 @@ extension WatchSnapshot {
             let otherIDs = [HealthMetric.sleep.id, hrvID, HKQuantityTypeIdentifier.heartRate.rawValue,
                             HKObjectType.activitySummaryType().identifier, HKCategoryTypeIdentifier.appleStandHour.rawValue]
             let waiting = !pending.isDisjoint(with: dailyIDs + otherIDs)
-            let failed = dashboard.activity.failed || !dashboard.failedRecovery.isEmpty
+            let failed = dashboard.activity.failed || !dashboard.failedRecovery.isEmpty || dashboard.tonightOngoing.didFail
                 || !dashboard.failedHistory.isDisjoint(with: [hrvID, restingID])
                 || dailyIDs.contains { visible.snapshots[$0]?.today.didFail == true }
             self = .clear(at: now, reason: waiting ? "pending" : (failed ? "failed" : nil))
@@ -312,6 +337,11 @@ struct TodayCards {
         return reasons.isEmpty ? nil : reasons.joined(separator: "\n")
     }
 
+    private var scoreInputFailed: Bool {
+        failedNight(.heartRateVariabilitySDNN) || failedNight(.heartRate)
+            || readings.dashboard?.failedRecovery.contains(HealthMetric.sleep.id) == true
+    }
+
     var recoveryMessage: String {
         if let dashboardMessage { return dashboardMessage }
         if report.night.isOngoing { return "睡眠仍在记录，结束后再评估恢复情况。" }
@@ -321,10 +351,10 @@ struct TodayCards {
             return "昨夜暂无可读的睡眠记录。"
         }
         if !pendingNightInputs.isEmpty {
-            let failed = readings.dashboard?.failedRecovery.isEmpty == false ? "另有指标读取失败，请下拉重试。" : ""
+            let failed = scoreInputFailed ? "另有指标读取失败，请下拉重试。" : ""
             return pendingNightInputs.joined(separator: "、") + "待授权，恢复分仅按可用项估算。" + failed
         }
-        if readings.dashboard?.failedRecovery.isEmpty == false {
+        if scoreInputFailed {
             return "部分夜间指标读取失败，分数仅按可用项估算，请下拉重试。"
         }
         if report.hrvChange == nil || report.pulseDifference == nil { return "恢复分仅按可用项估算。" }
@@ -333,7 +363,7 @@ struct TodayCards {
 
     var recoveryBasis: String? {
         guard report.score != nil, report.hrvChange != nil, report.pulseDifference != nil,
-              report.night.restorativeShare != nil, readings.dashboard?.failedRecovery.isEmpty == true else { return nil }
+              report.night.restorativeShare != nil, !scoreInputFailed else { return nil }
         return "依据：夜间心率变异性、心率与睡眠"
     }
 

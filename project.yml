@@ -11,10 +11,15 @@ targets:
     sources:
       - WatchHealth
       - Shared/WatchSnapshot.swift
+      - Shared/WidgetSnapshot.swift
     dependencies:
       - sdk: HealthKit.framework
       - sdk: Charts.framework
       - sdk: WatchConnectivity.framework
+      - sdk: WidgetKit.framework
+      - target: WatchHealthWidget
+        embed: true
+        link: false
       - target: WatchHealthWatch
         embed: true
         link: false
@@ -35,13 +40,41 @@ targets:
       SystemCapabilities:
         com.apple.HealthKit:
           enabled: 1
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
+  WatchHealthWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - WatchHealthWidget
+      - Shared/WidgetSnapshot.swift
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.watchhealth.widget
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "2.0"
+        CURRENT_PROJECT_VERSION: 2
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Config/WatchHealthWidget-Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/WatchHealthWidget.entitlements
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
   WatchHealthWatch:
     type: application
     platform: watchOS
     deploymentTarget: "10.0"
     sources:
       - WatchHealthWatch
-      - Shared
+      - Shared/WatchSnapshot.swift
+      - Shared/WatchSnapshotStore.swift
     dependencies:
       - sdk: WatchConnectivity.framework
       - sdk: WidgetKit.framework
@@ -71,7 +104,8 @@ targets:
     deploymentTarget: "10.0"
     sources:
       - WatchHealthComplication
-      - Shared
+      - Shared/WatchSnapshot.swift
+      - Shared/WatchSnapshotStore.swift
     dependencies:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework

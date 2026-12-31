@@ -23,6 +23,20 @@ extension HealthKitManager {
         }
     }
 
+    func exerciseHeartRateZones(on day: Date, at now: Date, calendar: Calendar = .current) async -> QueryResult<ExerciseHeartRateZones> {
+        guard canQuery(HealthMetric.exerciseTime.sampleType), canQuery(HealthMetric.heartRate.sampleType),
+              let interval = ExerciseWindows.dayInterval(for: day, through: now, calendar: calendar) else { return .empty }
+        let exercise = await readings(.appleExerciseTime, unit: .minutes, in: interval)
+        if exercise.didFail { return .failed }
+        guard !Task.isCancelled, let samples = exercise.payload,
+              let windows = ExerciseWindows(samples: samples, within: interval) else { return .empty }
+        let pulse = await readings(.heartRate, unit: .perMinute, in: windows.span)
+        if pulse.didFail { return .failed }
+        guard !Task.isCancelled, let heartRates = pulse.payload,
+              let zones = ExerciseHeartRateZones(windows: windows, heartRates: heartRates) else { return .empty }
+        return .value(zones)
+    }
+
     func record(_ sample: HKSample, for metric: HealthMetric) throws -> SampleRecord? {
         let value: SampleRecord.Value
         var seriesCount: Int?

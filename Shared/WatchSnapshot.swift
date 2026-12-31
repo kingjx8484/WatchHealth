@@ -418,6 +418,64 @@ enum DailyState: String, Codable, Sendable {
     case high = "压力很高"
 }
 
+enum WatchNightBand: String, Codable, Equatable, Sendable {
+    case below, within, above, unavailable
+
+    var label: String {
+        switch self {
+        case .below: return "偏低"
+        case .within: return "范围内"
+        case .above: return "偏高"
+        case .unavailable: return "不可评估"
+        }
+    }
+}
+
+enum SleepDebtLimits {
+    static let windowNights = 7
+    static let minimumBedtimeNights = 3
+    static let goalRange = 300...540
+    static let goalStep = 30
+    static let ceiling = 540
+}
+
+struct WatchSleepDebt: Equatable, Sendable {
+    let nights: Int
+    let missing: String
+    let suggestion: String
+    let capped: Bool
+
+    init?(_ snapshot: WatchSnapshot) {
+        guard snapshot.sleepOngoing != true,
+              let nights = snapshot.sleepDebtNights, (1...SleepDebtLimits.windowNights).contains(nights),
+              let minutes = snapshot.sleepDebtMinutes, minutes >= 0, minutes <= nights * SleepDebtLimits.goalRange.upperBound,
+              let suggested = snapshot.suggestedSleepMinutes, suggested >= SleepDebtLimits.goalRange.lowerBound,
+              suggested <= SleepDebtLimits.ceiling,
+              snapshot.debtUnderMinute != true || minutes <= 1 else { return nil }
+        let capped = snapshot.suggestionCapped == true
+        if capped {
+            guard suggested == SleepDebtLimits.ceiling, minutes > 0 else { return nil }
+        } else {
+            let goal = suggested - minutes
+            guard SleepDebtLimits.goalRange.contains(goal), minutes <= nights * goal,
+                  (goal - SleepDebtLimits.goalRange.lowerBound).isMultiple(of: SleepDebtLimits.goalStep) else { return nil }
+        }
+        self.nights = nights
+        missing = snapshot.debtUnderMinute == true ? "不足 1 分钟" : "\(minutes) 分钟"
+        suggestion = "\(suggested) 分钟"
+        self.capped = capped
+    }
+
+    var coverage: String { "近 \(SleepDebtLimits.windowNights) 晚有 \(nights) 晚有效" }
+    var isTrial: Bool { nights < SleepDebtLimits.minimumBedtimeNights }
+    var suggestionTitle: String { isTrial ? "目标加待补（试算）" : "建议时长（估算）" }
+    var limit: String {
+        let hours = SleepDebtLimits.ceiling / 60
+        return capped ? "已按 \(hours) 小时封顶，不必一晚补足。" : "只计有效夜晚，估算时长最多 \(hours) 小时。"
+    }
+    var spoken: String { "\(coverage)，待补 \(missing)，\(suggestionTitle) \(suggestion)。\(limit)" }
+}
+
 struct WatchSnapshot: Codable, Equatable, Sendable {
     static let key = "WatchHealth.snapshot.v1"
     private static let clockTolerance: TimeInterval = 5 * 60
@@ -441,6 +499,13 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
     var dailyHRV: Double?
     var activity: WatchActivity?
     var reportingDay: String?
+    var sleepDebtNights: Int?
+    var sleepDebtMinutes: Int?
+    var suggestedSleepMinutes: Int?
+    var debtUnderMinute: Bool?
+    var suggestionCapped: Bool?
+    var nightHRVBand: WatchNightBand?
+    var nightPulseBand: WatchNightBand?
 
     static func empty(at date: Date) -> WatchSnapshot {
         WatchSnapshot(recoveryScore: nil, state: nil, sleepMinutes: nil, steps: nil, updatedAt: date)
@@ -489,8 +554,13 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
         guard (0...100).contains(snapshot.sleepScore ?? 0), (0...100).contains(snapshot.stressScore ?? 0),
               snapshot.activity?.isValid != false, (snapshot.dailyHRV ?? 1) > 0,
               snapshot.dailyHRV?.isFinite != false else { return nil }
-        if snapshot.sleepOngoing == true && (snapshot.sleepScore != nil || snapshot.recoveryScore != nil || snapshot.state != nil) {
+        if snapshot.sleepOngoing == true && (snapshot.sleepScore != nil || snapshot.recoveryScore != nil
+            || snapshot.state != nil || snapshot.hasNightBands) {
             return nil
+        }
+        if snapshot.sleepDebtNights != nil || snapshot.sleepDebtMinutes != nil || snapshot.suggestedSleepMinutes != nil
+            || snapshot.debtUnderMinute != nil || snapshot.suggestionCapped != nil {
+            guard snapshot.sleepDebt != nil else { return nil }
         }
         if snapshot.recoveryScore == nil { snapshot.recoveryBuilding = nil }
         if snapshot.hasReadings { snapshot.emptyReason = nil }
@@ -513,8 +583,17 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
 
     var hasReadings: Bool {
         recoveryScore != nil || state != nil || sleepMinutes != nil || steps != nil
-            || sleepScore != nil || stressScore != nil || dailyHRV != nil || activity != nil
+            || sleepScore != nil || stressScore != nil || dailyHRV != nil || activity != nil || sleepDebt != nil
+            || hasAssessedNightBand
     }
+
+    var hasNightBands: Bool { nightHRVBand != nil || nightPulseBand != nil }
+
+    private var hasAssessedNightBand: Bool {
+        (nightHRVBand ?? .unavailable) != .unavailable || (nightPulseBand ?? .unavailable) != .unavailable
+    }
+
+    var sleepDebt: WatchSleepDebt? { WatchSleepDebt(self) }
 
     var level: RecoveryLevel? { recoveryScore.map { RecoveryLevel(score: $0) } }
     var recoveryText: String {
@@ -544,7 +623,10 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
         return activity?.ringReadings
     }
 
-    var partialReading: String? { partialReadings?.summary }
+    var partialReading: String? {
+        if let partialReadings { return partialReadings.summary }
+        return primaryReadings == nil ? accessoryReadings?.summary : nil
+    }
 
     struct AccessoryReadings: Equatable, Sendable {
         let first: String
@@ -555,7 +637,7 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
         var summary: String { [first, second].compactMap { $0 }.joined(separator: " · ") }
     }
 
-    var accessoryReadings: AccessoryReadings? {
+    private var primaryReadings: AccessoryReadings? {
         let status = stressScore.map { "压力参考 \($0)" } ?? state.map { "今日状态：\($0.rawValue)" }
         if sleepScore != nil || sleepMinutes != nil {
             return AccessoryReadings(first: "睡眠 \(sleepGlance)", second: status)
@@ -563,6 +645,36 @@ struct WatchSnapshot: Codable, Equatable, Sendable {
         if let partialReadings { return partialReadings }
         guard let first = status ?? (steps == nil ? nil : stepsText) else { return nil }
         return AccessoryReadings(first: first, second: nil)
+    }
+
+    private var readingsWithDebt: AccessoryReadings? {
+        guard let debt = sleepDebt else { return primaryReadings }
+        let missing = "待补 \(debt.missing)"
+        guard let primary = primaryReadings else {
+            return AccessoryReadings(first: missing, second: debt.coverage, spoken: debt.spoken,
+                                     compact: "待补\(debt.missing.replacingOccurrences(of: " ", with: ""))")
+        }
+        let second = primary.second ?? (sleepMinutes != nil || sleepScore != nil ? missing : nil)
+        return AccessoryReadings(first: primary.first, second: second,
+                                 spoken: (primary.spoken ?? primary.summary) + "，" + debt.spoken, compact: primary.compact)
+    }
+
+    var accessoryReadings: AccessoryReadings? {
+        let base = readingsWithDebt
+        guard hasNightBands, sleepOngoing != true else { return base }
+        let variability = nightHRVBand.map { "夜间心率变异性 \($0.label)" }
+        let resting = nightPulseBand.map { "静息心率 \($0.label)" }
+        let spoken = "个人过往范围，" + [variability, resting].compactMap { $0 }.joined(separator: "，")
+        if var base {
+            let previous = base.spoken ?? base.summary
+            base.spoken = previous + (previous.hasSuffix("。") ? "" : "，") + spoken
+            return base
+        }
+        if let variability, nightHRVBand != .unavailable {
+            return AccessoryReadings(first: variability, second: resting, spoken: spoken, compact: variability)
+        }
+        guard let resting, nightPulseBand != .unavailable else { return nil }
+        return AccessoryReadings(first: resting, second: variability, spoken: spoken, compact: resting)
     }
 
     var stateText: String { state?.rawValue ?? "暂未评估" }
@@ -605,6 +717,13 @@ extension WatchSnapshot {
         dailyHRV = try fields.decodeIfPresent(Double.self, forKey: .dailyHRV)
         activity = try fields.decodeIfPresent(WatchActivity.self, forKey: .activity)
         reportingDay = try fields.decodeIfPresent(String.self, forKey: .reportingDay)
+        sleepDebtNights = try fields.decodeIfPresent(Int.self, forKey: .sleepDebtNights)
+        sleepDebtMinutes = try fields.decodeIfPresent(Int.self, forKey: .sleepDebtMinutes)
+        suggestedSleepMinutes = try fields.decodeIfPresent(Int.self, forKey: .suggestedSleepMinutes)
+        debtUnderMinute = try fields.decodeIfPresent(Bool.self, forKey: .debtUnderMinute)
+        suggestionCapped = try fields.decodeIfPresent(Bool.self, forKey: .suggestionCapped)
+        nightHRVBand = try fields.decodeIfPresent(WatchNightBand.self, forKey: .nightHRVBand)
+        nightPulseBand = try fields.decodeIfPresent(WatchNightBand.self, forKey: .nightPulseBand)
     }
 }
 

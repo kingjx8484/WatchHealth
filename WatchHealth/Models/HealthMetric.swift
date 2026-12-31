@@ -22,10 +22,12 @@ struct HealthMetric: Identifiable, Sendable {
     }
 
     static let sleep = HealthMetric(title: "睡眠分析", symbol: "bed.double.fill", source: .sleep)
+    static let heartRate = HealthMetric.quantity(.heartRate, "心率", "heart.fill", .perMinute)
+    static let exerciseTime = HealthMetric.quantity(.appleExerciseTime, "锻炼时间", "figure.run", .minutes)
 
     static let bodyMetrics: [HealthMetric] = [
         .quantity(.heartRateVariabilitySDNN, "心率变异性（SDNN）", "waveform.path.ecg", .milliseconds),
-        .quantity(.heartRate, "心率", "heart.fill", .perMinute),
+        heartRate,
         .quantity(.restingHeartRate, "静息心率", "heart.fill", .perMinute),
         .quantity(.respiratoryRate, "呼吸频率", "lungs.fill", .perMinute),
         .quantity(.oxygenSaturation, "血氧饱和度", "drop.fill", .percent),
@@ -43,7 +45,7 @@ struct HealthMetric: Identifiable, Sendable {
         .quantity(.flightsClimbed, "爬楼层数", "stairs", .floors),
         .quantity(.activeEnergyBurned, "活动能量", "flame.fill", .kilocalories),
         .quantity(.timeInDaylight, "日光照射时间", "sun.max.fill", .minutes),
-        .quantity(.appleExerciseTime, "锻炼时间", "figure.run", .minutes)
+        exerciseTime
     ]
 
     static let ecg = HealthMetric(title: "心电图", symbol: "waveform.path.ecg", source: .electrocardiogram)

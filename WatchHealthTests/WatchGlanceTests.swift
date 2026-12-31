@@ -13,6 +13,29 @@ final class WatchGlanceTests: XCTestCase {
         let updatedAt: Date
     }
 
+    private struct PreviousV2Packet: Decodable {
+        let schemaVersion: Int
+        let updatedAt: Date
+        let readAt: Date?
+        let recoveryScore: Int?
+        let state: DailyState?
+        let sleepMinutes: Int?
+        let steps: Int?
+        let sleepScore: Int?
+        let sleepOngoing: Bool?
+        let recoveryBuilding: Bool?
+        let stressScore: Int?
+        let dailyHRV: Double?
+        let activity: WatchActivity?
+        let reportingDay: String?
+        let emptyReason: String?
+
+        var hasReadings: Bool {
+            recoveryScore != nil || state != nil || sleepMinutes != nil || steps != nil
+                || sleepScore != nil || stressScore != nil || dailyHRV != nil || activity != nil
+        }
+    }
+
     private let now = Date(timeIntervalSince1970: 43200)
     private var calendar: Calendar {
         var result = Calendar(identifier: .gregorian)
@@ -298,6 +321,11 @@ final class WatchGlanceTests: XCTestCase {
         let updated = try XCTUnwrap(WatchSnapshot(readings: values, access: .requested, at: sent, calendar: east, goals: goals))
         XCTAssertEqual(first.sleepScore, 80)
         XCTAssertEqual(updated.sleepScore, 68)
+        XCTAssertEqual(first.sleepDebtMinutes, 0)
+        XCTAssertEqual(first.suggestedSleepMinutes, 360)
+        XCTAssertEqual(updated.sleepDebtMinutes, 120)
+        XCTAssertEqual(updated.suggestedSleepMinutes, 540)
+        XCTAssertEqual(updated.suggestionCapped, true)
         XCTAssertEqual(WatchPublication(updated, after: first, observer: true, at: sent, calendar: east), .send(updated))
         let saved = try XCTUnwrap(WatchSnapshot.decode(try updated.encoded(), at: sent))
         XCTAssertEqual(saved.reportingDay, "2026-12-30")
@@ -309,6 +337,7 @@ final class WatchGlanceTests: XCTestCase {
         XCTAssertNil(entry.summary)
         XCTAssertNil(entry.timeLabel)
         XCTAssertFalse(entry.rectangularLabel.contains("68"))
+        XCTAssertFalse(entry.rectangularLabel.contains("待补"))
         XCTAssertNil(plan.nextReload)
         XCTAssertNil(plan.relevanceInterval)
     }
@@ -343,6 +372,364 @@ final class WatchGlanceTests: XCTestCase {
                      within: DateInterval(start: now.addingTimeInterval(-110000), end: now.addingTimeInterval(-82800)))
     }
 
+    private func debtReport(_ seconds: [TimeInterval?]) -> RecoveryReport {
+        let windows = SleepSummary.windows(at: now, count: seconds.count, calendar: calendar)
+        let nights = zip(windows, seconds).map { window, duration -> SleepSummary in
+            guard let duration else { return SleepSummary(segments: [], within: window) }
+            let end = window.end.addingTimeInterval(-3600)
+            let segment = SleepSummary.Segment(stage: .asleepCore, start: end.addingTimeInterval(-duration), end: end)
+            return SleepSummary(segments: [segment], within: window, asOf: now)
+        }
+        return Dashboard.aggregateRecovery(sleep: .value(nights)).0
+    }
+
+    private func debtPacket(_ seconds: [TimeInterval?], goal: Int = 420) throws -> WatchSnapshot {
+        let values = readings(Dashboard(recovery: debtReport(seconds), readAt: now))
+        var goals = DailyGoals()
+        goals[.sleep] = goal
+        let packet = try XCTUnwrap(WatchSnapshot(readings: values, access: .requested, at: now, calendar: calendar, goals: goals))
+        return try XCTUnwrap(WatchSnapshot.decode(packet.encoded(), at: now))
+    }
+
+    func testWatchDebtExtensionPreservesV1AndPreviousV2WireFormatsBothWays() throws {
+        let packet = try debtPacket([32341], goal: 540)
+        let bytes = try packet.encoded()
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), Set(["updatedAt", "schemaVersion", "reportingDay", "readAt", "recoveryScore",
+                                              "recoveryBuilding", "sleepMinutes", "sleepScore", "sleepDebtMinutes",
+                                              "sleepDebtNights", "suggestedSleepMinutes", "debtUnderMinute", "suggestionCapped",
+                                              "nightHRVBand", "nightPulseBand"]))
+        XCTAssertEqual(packet.nightHRVBand, .unavailable)
+        XCTAssertEqual(packet.nightPulseBand, .unavailable)
+        let original = try JSONDecoder().decode(OldPacket.self, from: bytes)
+        XCTAssertEqual(original.sleepMinutes, 539)
+        XCTAssertEqual(original.recoveryScore, packet.recoveryScore)
+        XCTAssertEqual(original.updatedAt, now)
+        let previous = try JSONDecoder().decode(PreviousV2Packet.self, from: bytes)
+        XCTAssertEqual(previous.schemaVersion, 2)
+        XCTAssertEqual(previous.sleepScore, packet.sleepScore)
+        XCTAssertEqual(previous.readAt, now)
+        XCTAssertEqual(previous.reportingDay, "1970-1-1")
+        for suffix in ["", ",\"schemaVersion\":1", ",\"schemaVersion\":2,\"sleepScore\":0"] {
+            let fixture = Data("{\"updatedAt\":123.5,\"sleepMinutes\":45\(suffix)}".utf8)
+            let stamp = Date(timeIntervalSinceReferenceDate: 123.5)
+            let old = try XCTUnwrap(WatchSnapshot.decode(fixture, at: stamp))
+            XCTAssertEqual(old.updatedAt, stamp)
+            XCTAssertEqual(old.sleepMinutes, 45)
+            XCTAssertNil(old.sleepDebt)
+            let entry = WatchSnapshotDisplay(date: stamp, snapshot: old, calendar: calendar)
+            XCTAssertEqual(entry.summary, old.schemaVersion == 2 ? "睡眠 0 分" : "睡眠 45分钟")
+            XCTAssertFalse(entry.rectangularLabel.contains("待补"))
+        }
+        let legacyOnly = try JSONDecoder().decode(OldPacket.self, from: debtPacket([nil, 21600]).encoded())
+        XCTAssertNil(legacyOnly.sleepMinutes)
+        XCTAssertNil(legacyOnly.recoveryScore)
+        XCTAssertNil(legacyOnly.state)
+        XCTAssertNil(legacyOnly.steps)
+    }
+
+    func testWatchDebtCacheReplacementClearsAllFieldsAndSpokenHints() throws {
+        let packet = try debtPacket([32341], goal: 540)
+        let bytes = try packet.encoded()
+        let later = now.addingTimeInterval(1)
+        let clear = WatchSnapshot.clear(at: later, reason: "pending")
+        let previous = try JSONDecoder().decode(PreviousV2Packet.self, from: clear.encoded())
+        XCTAssertNil(previous.sleepMinutes)
+        XCTAssertNil(previous.sleepScore)
+        XCTAssertEqual(previous.emptyReason, "pending")
+        let nulls: [String: Any] = ["updatedAt": later.timeIntervalSinceReferenceDate, "schemaVersion": 2,
+                                    "sleepDebtMinutes": NSNull(), "sleepDebtNights": NSNull(),
+                                    "suggestedSleepMinutes": NSNull(), "debtUnderMinute": NSNull(), "suggestionCapped": NSNull()]
+        let replacements = try [clear.encoded(), WatchSnapshot.empty(at: later).encoded(), full.published(at: later).encoded(),
+                                JSONSerialization.data(withJSONObject: nulls)]
+        for replacement in replacements {
+            let cache = WatchSnapshotCache(file: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            defer { try? FileManager.default.removeItem(at: cache.file) }
+            let accepted = try XCTUnwrap(cache.update(bytes, current: nil, at: now, legacy: nil)?.snapshot)
+            let stored = try XCTUnwrap(cache.load(at: now, legacy: nil))
+            XCTAssertEqual(accepted, packet)
+            XCTAssertEqual(stored, packet)
+            XCTAssertTrue(WatchSnapshotDisplay(date: now, snapshot: stored, calendar: calendar).rectangularLabel.contains("封顶"))
+            let newer = try XCTUnwrap(cache.update(replacement, current: stored, at: later, legacy: nil)?.snapshot)
+            XCTAssertEqual(try cache.load(at: later, legacy: bytes), newer)
+            XCTAssertNil(newer.sleepDebtNights)
+            XCTAssertNil(newer.sleepDebtMinutes)
+            XCTAssertNil(newer.suggestedSleepMinutes)
+            XCTAssertNil(newer.debtUnderMinute)
+            XCTAssertNil(newer.suggestionCapped)
+            XCTAssertFalse(WatchSnapshotDisplay(date: later, snapshot: newer, calendar: calendar).rectangularLabel.contains("待补"))
+            XCTAssertNil(try cache.update(bytes, current: newer, at: later, legacy: nil))
+        }
+    }
+
+    func testWatchDebtRejectsIncompleteImpossibleAndOngoingGroupsWithoutOverwritingCache() throws {
+        let valid = try debtPacket([nil, 21600])
+        let cache = WatchSnapshotCache(file: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: cache.file) }
+        XCTAssertEqual(try cache.update(valid.encoded(), current: nil, at: now, legacy: nil)?.snapshot, valid)
+        let later = now.addingTimeInterval(1)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: valid.published(at: later).encoded()) as? [String: Any])
+        let invalid: [(String, Any)] = [
+            ("sleepDebtNights", 0), ("sleepDebtNights", 8), ("sleepDebtNights", "1"), ("sleepDebtMinutes", -1),
+            ("sleepDebtMinutes", 541), ("suggestedSleepMinutes", 299), ("suggestedSleepMinutes", 541),
+            ("suggestedSleepMinutes", 479), ("sleepDebtMinutes", 61),
+            ("sleepDebtNights", NSNull()), ("sleepDebtMinutes", NSNull()), ("suggestedSleepMinutes", NSNull()),
+            ("sleepOngoing", true), ("debtUnderMinute", true), ("suggestionCapped", true), ("suggestionCapped", 1)
+        ]
+        for (key, value) in invalid {
+            var bad = fields
+            bad[key] = value
+            let bytes = try JSONSerialization.data(withJSONObject: bad)
+            XCTAssertNil(WatchSnapshot.decode(bytes, at: later), key)
+            XCTAssertNil(try cache.update(bytes, current: valid, at: later, legacy: nil), key)
+        }
+        XCTAssertEqual(try cache.load(at: later, legacy: nil), valid)
+    }
+
+    func testWatchDebtPublicationDeduplicatesOnlyTimeAndRebuildsAllFieldsAfterRollback() throws {
+        let exact = try debtPacket([18000])
+        let zero = try debtPacket([25200])
+        let later = now.addingTimeInterval(2)
+        let changes: [(WatchSnapshot, (inout WatchSnapshot) -> Void)] = [
+            (exact, { $0.sleepDebtNights = 2 }), (exact, { $0.sleepDebtMinutes = 90 }),
+            (exact, { $0.suggestedSleepMinutes = 510 }), (exact, { $0.suggestionCapped = true }),
+            (zero, { $0.debtUnderMinute = true })
+        ]
+        for (base, change) in changes {
+            var changed = base
+            change(&changed)
+            XCTAssertEqual(WatchSnapshot.decode(try changed.encoded(), at: now), changed)
+            XCTAssertEqual(WatchPublication(changed, after: base, observer: true, at: later, calendar: calendar),
+                           .send(changed.published(at: later)))
+            let old = WatchComplicationTimeline(snapshot: base, at: now, calendar: calendar)
+            let updated = WatchComplicationTimeline(snapshot: changed, at: now, calendar: calendar)
+            XCTAssertTrue(updated.requiresReload(comparedTo: old))
+        }
+        let capped = try debtPacket([32341], goal: 540)
+        var duplicate = capped.published(at: later)
+        duplicate.readAt = later
+        XCTAssertEqual(WatchPublication(duplicate, after: capped, observer: true, at: later, calendar: calendar), .skip)
+        XCTAssertEqual(WatchPublication(duplicate, after: capped, observer: false, at: later, calendar: calendar), .send(duplicate))
+        var removed = duplicate
+        removed.sleepDebtNights = nil
+        removed.sleepDebtMinutes = nil
+        removed.suggestedSleepMinutes = nil
+        removed.debtUnderMinute = nil
+        removed.suggestionCapped = nil
+        XCTAssertEqual(WatchPublication(removed, after: capped, observer: true, at: later, calendar: calendar), .send(removed))
+        XCTAssertFalse(WatchSnapshotDisplay(date: later, snapshot: removed, calendar: calendar).rectangularLabel.contains("待补"))
+        let previous = full.published(at: now.addingTimeInterval(1))
+        XCTAssertEqual(WatchPublication(capped, after: previous, observer: true, at: now, calendar: calendar), .wait(1))
+        guard case .send(let rebuilt) = WatchPublication(capped, after: previous, observer: true, at: later, calendar: calendar)
+        else { return XCTFail("回拨等待后应重新发布") }
+        XCTAssertEqual(rebuilt.updatedAt, later)
+        XCTAssertEqual(rebuilt.readAt, now)
+        XCTAssertEqual(rebuilt.sleepDebtNights, 1)
+        XCTAssertEqual(rebuilt.sleepDebtMinutes, 1)
+        XCTAssertEqual(rebuilt.suggestedSleepMinutes, 540)
+        XCTAssertEqual(rebuilt.debtUnderMinute, true)
+        XCTAssertEqual(rebuilt.suggestionCapped, true)
+    }
+
+    func testWatchDebtCountsOnlyRecordedSlotsWithoutBorrowingTheEighthNight() throws {
+        let sparse = try debtPacket([21600, nil, nil, nil, nil, nil, nil, 60])
+        let week = try debtPacket([21600, 25200, 25200, 25200, 25200, 25200, 25200, 60])
+        XCTAssertEqual(sparse.sleepDebtNights, 1)
+        XCTAssertEqual(week.sleepDebtNights, 7)
+        XCTAssertEqual(sparse.sleepDebt?.suggestionTitle, "目标加待补（试算）")
+        XCTAssertEqual(week.sleepDebt?.suggestionTitle, "建议时长（估算）")
+        for packet in [sparse, week] {
+            XCTAssertEqual(packet.sleepDebtMinutes, 60)
+            XCTAssertEqual(packet.suggestedSleepMinutes, 480)
+            XCTAssertEqual(packet.sleepDebt?.missing, "60 分钟")
+            XCTAssertEqual(packet.sleepDebt?.suggestion, "480 分钟")
+            XCTAssertNil(packet.suggestionCapped)
+        }
+        XCTAssertEqual(try debtPacket([nil, nil, nil, nil, nil, nil, nil, 21600]), .clear(at: now))
+    }
+
+    func testWatchDebtAllGoalStepsRoundOnlyAfterSummingAndKeepCeilingFlags() throws {
+        for goal in stride(from: 300, through: 540, by: 30) {
+            let threshold = (540 - goal) * 60
+            let deficits = [0, 1, 29, 30, 59, 60, threshold + 29, threshold + 30, goal * 60 - 1]
+            for seconds in deficits {
+                let packet = try debtPacket([Double(goal * 60 - seconds)], goal: goal)
+                let minutes = (seconds + 30) / 60
+                XCTAssertEqual(packet.sleepDebtMinutes, minutes)
+                XCTAssertEqual(packet.suggestedSleepMinutes, min(540, goal + minutes))
+                XCTAssertEqual(packet.debtUnderMinute == true, (1...59).contains(seconds))
+                XCTAssertEqual(packet.suggestionCapped == true, goal + minutes > 540)
+                XCTAssertEqual(packet.sleepDebt?.capped, goal + minutes > 540)
+            }
+        }
+        let combined = try debtPacket([25180, nil, 25180, 25180])
+        XCTAssertEqual(combined.sleepDebtNights, 3)
+        XCTAssertEqual(combined.sleepDebt?.missing, "1 分钟")
+        XCTAssertEqual(combined.suggestedSleepMinutes, 421)
+        let maximum = try debtPacket([1, 1, 1, 1, 1, 1, 1], goal: 540)
+        XCTAssertEqual(maximum.sleepDebt?.missing, "3780 分钟")
+        XCTAssertEqual(maximum.suggestedSleepMinutes, 540)
+        XCTAssertEqual(maximum.suggestionCapped, true)
+    }
+
+    func testWatchDebtOnlyMigratesFromLegacyCacheWithoutInventingOldClientReadings() throws {
+        let packet = try debtPacket([nil, 21600])
+        let wire = try packet.encoded()
+        let old = try JSONDecoder().decode(PreviousV2Packet.self, from: wire)
+        XCTAssertFalse(old.hasReadings)
+        XCTAssertNil(old.emptyReason)
+        XCTAssertEqual(old.readAt, now)
+        let stamp = now.addingTimeInterval(-1).timeIntervalSinceReferenceDate
+        for prefix in ["", "\"schemaVersion\":1,", "\"schemaVersion\":2,"] {
+            let legacy = Data("{\(prefix)\"updatedAt\":\(stamp),\"steps\":0,\"sleepMinutes\":45}".utf8)
+            let cache = WatchSnapshotCache(file: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            defer { try? FileManager.default.removeItem(at: cache.file) }
+            let prior = try XCTUnwrap(cache.load(at: now, legacy: legacy))
+            XCTAssertNil(prior.sleepDebt)
+            XCTAssertEqual(prior.steps, 0)
+            let received = try XCTUnwrap(cache.update(wire, current: prior, at: now, legacy: legacy))
+            XCTAssertEqual(received.snapshot, packet)
+            let read = WatchSnapshotRead(at: now) { try cache.bytes(legacy: legacy) }
+            let cached = WatchComplicationTimeline(read: read, at: now, calendar: calendar)
+            let direct = WatchComplicationTimeline(snapshot: packet, at: now, calendar: calendar)
+            XCTAssertEqual(cached.entries, direct.entries)
+            XCTAssertEqual(cached.entries.first?.compactRectangularText, "待补60分钟")
+            XCTAssertEqual(cached.entries.last?.notice, .expired)
+            XCTAssertNil(cached.entries.last?.summary)
+            XCTAssertFalse(cached.requiresReload(comparedTo: direct))
+        }
+    }
+
+    func testWatchDebtTonightCheckWithdrawsHistoryOnlyPacketAndPreservesIndependentZero() throws {
+        let original = try debtPacket([nil, 21600])
+        let evening = now.addingTimeInterval(9.5 * 3600)
+        for failed in [false, true] {
+            let check: QueryResult<Bool> = failed ? .failed : .value(true)
+            let dashboard = Dashboard(recovery: debtReport([nil, 21600]), readAt: evening, tonightOngoing: check)
+            var values = readings(dashboard)
+            let clear = try XCTUnwrap(WatchSnapshot(readings: values, access: .requested, at: evening, calendar: calendar))
+            XCTAssertEqual(clear, .clear(at: evening, reason: failed ? "failed" : nil))
+            XCTAssertEqual(WatchPublication(clear, after: original, observer: true, at: evening, calendar: calendar), .send(clear))
+            let accepted = try XCTUnwrap(WatchSnapshot.decode(clear.encoded(), newerThan: original, at: evening))
+            let empty = WatchSnapshotDisplay(date: evening, snapshot: accepted, calendar: calendar)
+            XCTAssertEqual(empty.notice, .empty)
+            XCTAssertFalse(empty.rectangularLabel.contains("待补"))
+            values.snapshots[HKQuantityTypeIdentifier.stepCount.rawValue] = MetricSnapshot(latest: .empty, today: .value(.quantity(0, .steps)))
+            let partial = try XCTUnwrap(WatchSnapshot(readings: values, access: .requested, at: evening, calendar: calendar))
+            XCTAssertEqual(partial.steps, 0)
+            XCTAssertNil(partial.sleepDebt)
+            XCTAssertNil(partial.emptyReason)
+            XCTAssertEqual(partial.accessoryReadings?.summary, "0 步")
+        }
+    }
+
+    func testWatchDebtUsesConfirmedGoalAndSameCeilingAsBedtime() throws {
+        let baseline = try debtPacket([21600, 25200, 25200], goal: 360)
+        XCTAssertEqual(baseline.sleepDebtMinutes, 0)
+        XCTAssertEqual(baseline.suggestedSleepMinutes, 360)
+        for seconds in [21600, 18000, 17940] {
+            let nights: [TimeInterval?] = [Double(seconds), 25200, 25200]
+            let packet = try debtPacket(nights)
+            let data = SleepData(summaries: debtReport(nights).recentSleep)
+            let debt = try XCTUnwrap(data.debt(goal: SleepGoal()))
+            let estimate = BedtimeSuggestion(debt: debt, through: now, at: now, wakeGoal: WakeGoal(), calendar: calendar)
+            guard case .estimate(let bedtime, let wake) = try XCTUnwrap(estimate) else { return XCTFail("应能倒推入睡时间") }
+            XCTAssertEqual(packet.suggestedSleepMinutes, seconds == 21600 ? 480 : 540)
+            XCTAssertEqual(packet.suggestedSleepMinutes, Int(wake.timeIntervalSince(bedtime) / 60))
+            XCTAssertEqual(packet.sleepDebt?.capped, seconds < 18000)
+            XCTAssertEqual(packet.sleepDebt?.limit.contains("封顶"), seconds < 18000)
+            XCTAssertEqual(packet.readAt, baseline.readAt)
+        }
+    }
+
+    func testWatchDebtSeparatesZeroFromBothRoundingDirectionsUnderOneMinute() throws {
+        for deficit in [0, 1, 29, 30, 59, 60] {
+            let packet = try debtPacket([Double(25200 - deficit)])
+            let rounded = deficit < 30 ? 0 : 1
+            XCTAssertEqual(packet.sleepDebtMinutes, rounded)
+            XCTAssertEqual(packet.suggestedSleepMinutes, 420 + rounded)
+            let label = (1...59).contains(deficit) ? "不足 1 分钟" : "\(rounded) 分钟"
+            XCTAssertEqual(packet.sleepDebt?.missing, label)
+            XCTAssertTrue(packet.accessoryReadings?.spoken?.contains("待补 " + label) == true)
+        }
+        let tiny = try debtPacket([32341], goal: 540)
+        XCTAssertEqual(tiny.debtUnderMinute, true)
+        XCTAssertEqual(tiny.suggestionCapped, true)
+        XCTAssertEqual(tiny.suggestedSleepMinutes, 540)
+    }
+
+    func testWatchDebtOnlyKeepsSleepPageAndRectangleUntilLocalMidnight() throws {
+        let packet = try debtPacket([nil, 21600])
+        XCTAssertTrue(packet.hasReadings)
+        XCTAssertNil(packet.sleepMinutes)
+        XCTAssertNil(packet.sleepScore)
+        XCTAssertNil(packet.recoveryScore)
+        XCTAssertTrue(WatchPage.pages(hasReadings: packet.hasReadings).contains(.sleep))
+        let plan = WatchComplicationTimeline(snapshot: packet, at: now, calendar: calendar)
+        let entry = try XCTUnwrap(plan.entries.first)
+        XCTAssertNil(entry.notice)
+        XCTAssertEqual(entry.summary, "待补 60 分钟 · 近 7 晚有 1 晚有效")
+        XCTAssertEqual(entry.summary, packet.partialReading)
+        XCTAssertEqual(entry.compactRectangularText, "待补60分钟")
+        XCTAssertTrue(entry.rectangularLabel.contains("试算"))
+        XCTAssertTrue(entry.rectangularLabel.contains("480 分钟"))
+        let expired = try XCTUnwrap(plan.entries.last)
+        XCTAssertEqual(expired.notice, .expired)
+        XCTAssertNil(expired.summary)
+        XCTAssertFalse(expired.rectangularLabel.contains("待补"))
+    }
+
+    func testWatchDebtNeverUsesBlockedSleepOrHistoryDuringOngoingSleep() throws {
+        let window = try XCTUnwrap(SleepSummary.windows(at: now, count: 1, calendar: calendar).first)
+        let current = SleepSummary(segments: [.init(stage: .asleepCore, start: now.addingTimeInterval(-600),
+                                                    end: now.addingTimeInterval(60))], within: window, asOf: now)
+        let report = Dashboard.aggregateRecovery(sleep: .value([current, previousNight])).0
+        let ongoing = try XCTUnwrap(WatchSnapshot(readings: readings(Dashboard(recovery: report)), access: .requested,
+                                                  at: now, calendar: calendar))
+        XCTAssertEqual(ongoing.sleepOngoing, true)
+        XCTAssertEqual(ongoing.sleepMinutes, 10)
+        XCTAssertNil(ongoing.sleepDebt)
+        XCTAssertNil(ongoing.suggestedSleepMinutes)
+        XCTAssertEqual(WatchSnapshot.decode(try ongoing.encoded(), at: now), ongoing)
+        let history = debtReport([nil, 21600])
+        let waiting = readings(Dashboard(recovery: history))
+        let failed = readings(Dashboard(recovery: history, failedRecovery: [HealthMetric.sleep.id]))
+        XCTAssertEqual(WatchSnapshot(readings: waiting, access: .requested, at: now, calendar: calendar,
+                                     pending: [HealthMetric.sleep.id]), .clear(at: now, reason: "pending"))
+        XCTAssertEqual(WatchSnapshot(readings: failed, access: .requested, at: now, calendar: calendar),
+                       .clear(at: now, reason: "failed"))
+    }
+
+    func testWatchDebtChecksTonightEvenForOneNightWithoutReplacingLastNight() throws {
+        let evening = now.addingTimeInterval(9.5 * 3600)
+        for count in [1, 2, 3] {
+            let report = debtReport(Array<TimeInterval?>(repeating: 21600, count: count))
+            let sleep = SleepData(summaries: report.recentSleep)
+            XCTAssertEqual(sleep.tonightWindow(through: now, at: evening, calendar: calendar) != nil, count >= 3)
+            XCTAssertNil(sleep.tonightWindow(through: now, at: now, calendar: calendar, minimumNights: 1))
+            let window = try XCTUnwrap(sleep.tonightWindow(through: now, at: evening, calendar: calendar, minimumNights: 1))
+            XCTAssertEqual(window.start, now.addingTimeInterval(6 * 3600))
+            let tonight = SleepSummary(segments: [.init(stage: .asleepCore, start: evening.addingTimeInterval(-1800),
+                                                        end: evening.addingTimeInterval(27000))], within: window, asOf: evening)
+            XCTAssertTrue(tonight.isOngoing)
+            func packet(_ check: QueryResult<Bool>) throws -> WatchSnapshot {
+                let dashboard = Dashboard(recovery: report, readAt: evening, tonightOngoing: check)
+                return try XCTUnwrap(WatchSnapshot(readings: readings(dashboard), access: .requested, at: evening, calendar: calendar))
+            }
+            let finished = try packet(.value(false))
+            XCTAssertEqual(finished.sleepDebtNights, count)
+            XCTAssertEqual(finished.sleepDebt?.isTrial, count < 3)
+            XCTAssertEqual(try packet(.empty), finished)
+            for blocked in [try packet(.value(tonight.isOngoing)), try packet(.failed)] {
+                XCTAssertNil(blocked.sleepDebt)
+                XCTAssertNil(blocked.sleepDebtMinutes)
+                XCTAssertEqual(blocked.sleepMinutes, 360)
+                XCTAssertEqual(blocked.sleepScore, finished.sleepScore)
+                XCTAssertEqual(blocked.recoveryScore, finished.recoveryScore)
+            }
+        }
+    }
+
     func testMissingCurrentNightCannotUseOnlyScorableHistoryAsTodaysScore() throws {
         let report = RecoveryReport(newestFirst: [NightReading()], sleepSummaries: [previousNight])
         let history = SleepData(summaries: report.recentSleep)
@@ -352,7 +739,308 @@ final class WatchGlanceTests: XCTestCase {
         let packet = try XCTUnwrap(WatchSnapshot(readings: values, access: .requested, at: now, calendar: calendar))
         XCTAssertNil(packet.sleepScore)
         XCTAssertNil(packet.sleepMinutes)
+        XCTAssertFalse(packet.hasNightBands)
         XCTAssertEqual(packet.accessoryReadings?.summary, "123 步")
+    }
+
+    private func nightBandPacket(pending: Set<String> = [], failures: Set<String> = [],
+                                 durations: [TimeInterval?] = [21600, 25200, 25200, 25200], goal: Int = 420,
+                                 tonight: QueryResult<Bool> = .empty) throws -> WatchSnapshot {
+        let nights = debtReport(durations).recentSleep
+        func samples(_ values: [Double], id: HKQuantityTypeIdentifier) -> QueryResult<[TimedReading]> {
+            if failures.contains(id.rawValue) { return .failed }
+            return .value(zip(nights, values).map { night, value in
+                TimedReading(date: night.endDate.addingTimeInterval(-7200), value: value)
+            })
+        }
+        let (report, failed) = Dashboard.aggregateRecovery(
+            sleep: .value(nights), hrv: samples([29, 30, 40, 50], id: .heartRateVariabilitySDNN),
+            heartRate: samples([40, 30, 40, 50], id: .heartRate),
+            restingHeartRate: samples([51, 30, 40, 50], id: .restingHeartRate)
+        )
+        var values = readings(Dashboard(recovery: report, failedRecovery: failed, readAt: now, tonightOngoing: tonight))
+        values.snapshots[HKQuantityTypeIdentifier.restingHeartRate.rawValue] = MetricSnapshot(
+            latest: .empty, today: .value(.quantity(35, .perMinute))
+        )
+        var goals = DailyGoals()
+        goals[.sleep] = goal
+        let packet = try XCTUnwrap(WatchSnapshot(readings: values, access: .requested, at: now,
+                                                calendar: calendar, goals: goals, pending: pending))
+        return try XCTUnwrap(WatchSnapshot.decode(packet.encoded(), at: now))
+    }
+
+    func testNightBandsAndAllFiveDebtFieldsShareOnePacketWithoutChangingLegacyReadings() throws {
+        var packet = try nightBandPacket(durations: [32341, 32400, 32400, 32400], goal: 540)
+        packet.stressScore = 0
+        packet.dailyHRV = 40
+        packet.activity = WatchActivity(move: 0.5, exercise: 0, stand: nil, moveValue: 250,
+                                        usesMoveTime: false, hasReference: true)
+        let wire = try packet.encoded()
+        let original = try JSONDecoder().decode(OldPacket.self, from: wire)
+        let previous = try JSONDecoder().decode(PreviousV2Packet.self, from: wire)
+        XCTAssertEqual(original.sleepMinutes, 539)
+        XCTAssertEqual(previous.sleepMinutes, original.sleepMinutes)
+        XCTAssertEqual(previous.recoveryScore, original.recoveryScore)
+        XCTAssertEqual(previous.state, original.state)
+        XCTAssertEqual(previous.steps, original.steps)
+        XCTAssertEqual(previous.updatedAt, original.updatedAt)
+        XCTAssertEqual(previous.sleepScore, packet.sleepScore)
+        XCTAssertEqual(previous.recoveryBuilding, true)
+        XCTAssertNil(previous.sleepOngoing)
+        XCTAssertEqual(previous.stressScore, 0)
+        XCTAssertEqual(previous.dailyHRV, 40)
+        XCTAssertEqual(previous.activity, packet.activity)
+        let decoded = try XCTUnwrap(WatchPublicationQueue.contextSnapshot(wire))
+        XCTAssertEqual(decoded, packet)
+        XCTAssertEqual(decoded.sleepDebtNights, 4)
+        XCTAssertEqual(decoded.sleepDebtMinutes, 1)
+        XCTAssertEqual(decoded.suggestedSleepMinutes, 540)
+        XCTAssertEqual(decoded.debtUnderMinute, true)
+        XCTAssertEqual(decoded.suggestionCapped, true)
+        XCTAssertEqual(decoded.nightHRVBand, .below)
+        XCTAssertEqual(decoded.nightPulseBand, .above)
+        let entry = WatchSnapshotDisplay(date: now, snapshot: decoded, calendar: calendar)
+        XCTAssertEqual(entry.readings?.second, "压力参考 0")
+        XCTAssertTrue(entry.rectangularLabel.contains("待补 不足 1 分钟"))
+        XCTAssertTrue(entry.rectangularLabel.contains("不必一晚补足。个人过往范围，夜间心率变异性 偏低，静息心率 偏高"))
+        XCTAssertFalse(entry.rectangularLabel.contains("。，"))
+        let clear = try WatchSnapshot.clear(at: now.addingTimeInterval(1), reason: "failed").encoded()
+        let cleared = try JSONDecoder().decode(PreviousV2Packet.self, from: clear)
+        XCTAssertFalse(cleared.hasReadings)
+        XCTAssertEqual(cleared.emptyReason, "failed")
+    }
+
+    func testNightBandsSurviveWithdrawalOfDebtButNotAChangeOfReportingDay() throws {
+        let original = try nightBandPacket()
+        let originalEntry = WatchSnapshotDisplay(date: now, snapshot: original, calendar: calendar)
+        XCTAssertTrue(originalEntry.rectangularLabel.contains("最多 9 小时。个人过往范围"))
+        let evening = now.addingTimeInterval(9.5 * 3600)
+        var east = calendar
+        east.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let checks: [QueryResult<Bool>] = [.value(true), .failed]
+        for check in checks {
+            var packet = try nightBandPacket(tonight: check).published(at: evening)
+            packet.readAt = evening
+            let received = try XCTUnwrap(WatchSnapshot.decode(packet.encoded(), newerThan: original, at: evening))
+            XCTAssertNil(received.sleepDebt)
+            XCTAssertEqual(received.sleepScore, original.sleepScore)
+            XCTAssertEqual(received.nightHRVBand, .below)
+            XCTAssertEqual(received.nightPulseBand, .above)
+            let entry = WatchSnapshotDisplay(date: evening, snapshot: received, calendar: calendar)
+            XCTAssertTrue(entry.rectangularLabel.contains("个人过往范围"))
+            XCTAssertFalse(entry.rectangularLabel.contains("待补"))
+            let abroad = WatchComplicationTimeline(snapshot: received, at: evening, calendar: east)
+            XCTAssertNil(abroad.nextReload)
+            XCTAssertNil(abroad.relevanceInterval)
+            for hidden in abroad.entries {
+                XCTAssertNil(hidden.readings)
+                XCTAssertNil(hidden.timeLabel)
+                XCTAssertFalse(hidden.rectangularLabel.contains("个人过往范围"))
+            }
+        }
+    }
+
+    func testNightBandOnlyPacketIsEmptyToOldReadersAndDowngradeKeepsOnlyDebt() throws {
+        var bands = WatchSnapshot.clear(at: now)
+        bands.nightHRVBand = .above
+        bands.nightPulseBand = .below
+        let bytes = try bands.encoded()
+        let original = try JSONDecoder().decode(OldPacket.self, from: bytes)
+        XCTAssertNil(original.recoveryScore)
+        XCTAssertNil(original.state)
+        XCTAssertNil(original.sleepMinutes)
+        XCTAssertNil(original.steps)
+        XCTAssertFalse(try JSONDecoder().decode(PreviousV2Packet.self, from: bytes).hasReadings)
+        let newer = try nightBandPacket()
+        let later = now.addingTimeInterval(1)
+        let fields: [String: Any] = ["schemaVersion": 2, "updatedAt": later.timeIntervalSinceReferenceDate,
+                                     "sleepDebtNights": 4, "sleepDebtMinutes": 60, "suggestedSleepMinutes": 480]
+        let debtOnly = try JSONSerialization.data(withJSONObject: fields)
+        let accepted = try XCTUnwrap(WatchSnapshot.decode(debtOnly, newerThan: newer, at: later))
+        XCTAssertFalse(accepted.hasNightBands)
+        XCTAssertEqual(accepted.sleepDebt, newer.sleepDebt)
+        let projection = WatchSnapshotDisplay(date: later, snapshot: accepted, calendar: calendar)
+        XCTAssertEqual(projection.compactRectangularText, "待补60分钟")
+        XCTAssertTrue(projection.rectangularLabel.contains("480 分钟"))
+        XCTAssertFalse(projection.rectangularLabel.contains("个人过往范围"))
+    }
+
+    func testNightBandPacketSeparatesDirectionsFailuresAndPendingSources() throws {
+        let variability = HKQuantityTypeIdentifier.heartRateVariabilitySDNN.rawValue
+        let resting = HKQuantityTypeIdentifier.restingHeartRate.rawValue
+        let pulse = HKQuantityTypeIdentifier.heartRate.rawValue
+        let complete = try nightBandPacket()
+        XCTAssertEqual(complete.nightHRVBand, .below)
+        XCTAssertEqual(complete.nightPulseBand, .above)
+        XCTAssertEqual(complete.sleepDebtMinutes, 60)
+        XCTAssertNil(complete.dailyHRV)
+        let spoken = try XCTUnwrap(complete.accessoryReadings?.spoken)
+        XCTAssertTrue(spoken.contains("个人过往范围，夜间心率变异性 偏低，静息心率 偏高"))
+        XCTAssertTrue(spoken.contains("待补 60 分钟"))
+        XCTAssertFalse(spoken.contains("平稳"))
+        for identifier in [variability, resting, pulse] {
+            let waiting = try nightBandPacket(pending: [identifier])
+            let failed = try nightBandPacket(failures: [identifier])
+            for packet in [waiting, failed] {
+                XCTAssertEqual(packet.nightHRVBand, identifier == variability ? .unavailable : .below)
+                XCTAssertEqual(packet.nightPulseBand, identifier == resting ? .unavailable : .above)
+                XCTAssertEqual(packet.sleepScore, complete.sleepScore)
+                if identifier == resting { XCTAssertEqual(packet.recoveryScore, complete.recoveryScore) }
+            }
+        }
+        let blocked = try nightBandPacket(pending: [variability], failures: [resting])
+        XCTAssertEqual(blocked.nightHRVBand, .unavailable)
+        XCTAssertEqual(blocked.nightPulseBand, .unavailable)
+        XCTAssertTrue(blocked.accessoryReadings?.spoken?.contains("静息心率 不可评估") == true)
+        XCTAssertEqual(try nightBandPacket(pending: [HealthMetric.sleep.id]), .clear(at: now, reason: "pending"))
+    }
+
+    func testNightBandWireAddsOnlyTwoCodesAndPreservesBothOldDecoders() throws {
+        let packet = try nightBandPacket()
+        let data = try packet.encoded()
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), Set(["updatedAt", "schemaVersion", "reportingDay", "readAt", "recoveryScore",
+                                              "recoveryBuilding", "sleepMinutes", "sleepScore", "sleepDebtMinutes",
+                                              "sleepDebtNights", "suggestedSleepMinutes", "nightHRVBand", "nightPulseBand"]))
+        XCTAssertEqual(fields["nightHRVBand"] as? String, "below")
+        XCTAssertEqual(fields["nightPulseBand"] as? String, "above")
+        let original = try JSONDecoder().decode(OldPacket.self, from: data)
+        XCTAssertEqual(original.recoveryScore, packet.recoveryScore)
+        XCTAssertEqual(original.sleepMinutes, 360)
+        XCTAssertNil(original.state)
+        XCTAssertNil(original.steps)
+        let previous = try JSONDecoder().decode(PreviousV2Packet.self, from: data)
+        XCTAssertEqual(previous.schemaVersion, 2)
+        XCTAssertEqual(previous.sleepScore, packet.sleepScore)
+        XCTAssertEqual(previous.readAt, now)
+        for prefix in ["", "\"schemaVersion\":1,"] {
+            let fixture = Data("{\(prefix)\"updatedAt\":123.5,\"steps\":0,\"nightHRVBand\":70,\"nightPulseBand\":\"above\"}".utf8)
+            let stamp = Date(timeIntervalSinceReferenceDate: 123.5)
+            let decoded = try XCTUnwrap(WatchSnapshot.decode(fixture, at: stamp))
+            XCTAssertFalse(decoded.hasNightBands)
+            XCTAssertEqual(decoded.accessoryReadings?.summary, "0 步")
+        }
+        let previousV2 = try XCTUnwrap(WatchSnapshot.decode(full.encoded(), at: now))
+        XCTAssertFalse(previousV2.hasNightBands)
+        XCTAssertEqual(previousV2.dailyHRV, 40)
+        XCTAssertEqual(previousV2.sleepScore, 92)
+    }
+
+    func testNightBandOnlyVisibilityDistinguishesAssessmentFromUnavailableAndRetainsZero() throws {
+        var packet = WatchSnapshot.clear(at: now, reason: "failed")
+        packet.nightHRVBand = .unavailable
+        packet.nightPulseBand = .unavailable
+        XCTAssertFalse(packet.hasReadings)
+        XCTAssertNil(packet.accessoryReadings)
+        XCTAssertEqual(WatchSnapshotDisplay(date: now, snapshot: packet, calendar: calendar).notice, .empty)
+        packet.nightPulseBand = .within
+        let decoded = try XCTUnwrap(WatchSnapshot.decode(packet.encoded(), at: now))
+        XCTAssertTrue(decoded.hasReadings)
+        XCTAssertNil(decoded.emptyReason)
+        let entry = WatchSnapshotDisplay(date: now, snapshot: decoded, calendar: calendar)
+        XCTAssertNil(entry.notice)
+        XCTAssertNil(entry.score)
+        XCTAssertEqual(entry.compactRectangularText, "静息心率 范围内")
+        XCTAssertTrue(entry.rectangularLabel.contains("夜间心率变异性 不可评估"))
+        XCTAssertTrue(entry.rectangularLabel.contains("静息心率 范围内"))
+        packet.nightHRVBand = nil
+        XCTAssertEqual(WatchSnapshot.decode(try packet.encoded(), at: now)?.partialReading, "静息心率 范围内")
+        var zero = full
+        zero.nightHRVBand = .within
+        zero.nightPulseBand = .within
+        XCTAssertEqual(zero.thirdGlance, "0 分")
+        XCTAssertEqual(zero.accessoryReadings?.summary, full.accessoryReadings?.summary)
+        XCTAssertFalse(try XCTUnwrap(zero.accessoryReadings?.spoken).contains("平稳"))
+    }
+
+    func testNightBandNarrowRectangleAlwaysPrefersAnAssessedDirectionAcrossAllPairs() throws {
+        let bands: [WatchNightBand?] = [nil, .unavailable, .below, .within, .above]
+        for variability in bands {
+            for resting in bands {
+                var packet = WatchSnapshot.clear(at: now)
+                packet.nightHRVBand = variability
+                packet.nightPulseBand = resting
+                let decoded = try XCTUnwrap(WatchSnapshot.decode(packet.encoded(), at: now))
+                let entry = WatchSnapshotDisplay(date: now, snapshot: decoded, calendar: calendar)
+                let assessed = [variability, resting].compactMap { $0 }.filter { $0 != .unavailable }
+                XCTAssertEqual(entry.notice == nil, !assessed.isEmpty)
+                if let first = assessed.first {
+                    let title = variability == first ? "夜间心率变异性" : "静息心率"
+                    XCTAssertEqual(entry.compactRectangularText, "\(title) \(first.label)")
+                    XCTAssertEqual(entry.readings?.first, entry.compactRectangularText)
+                    XCTAssertTrue(entry.rectangularLabel.contains("个人过往范围"))
+                    for band in assessed { XCTAssertTrue(entry.rectangularLabel.contains(band.label)) }
+                } else {
+                    XCTAssertNil(entry.readings)
+                    XCTAssertFalse(entry.rectangularLabel.contains("个人过往范围"))
+                }
+            }
+        }
+    }
+
+    func testNightBandCacheRejectsMalformedAndOngoingPacketsThenClearsOnReplacementAndExpiry() throws {
+        let packet = try nightBandPacket()
+        let bytes = try packet.encoded()
+        let later = now.addingTimeInterval(1)
+        let invalid: [(String, Any)] = [("nightHRVBand", 29), ("nightPulseBand", [30, 50]),
+                                        ("nightHRVBand", "normal"), ("nightPulseBand", "unknown"), ("sleepOngoing", true)]
+        let clear = WatchSnapshot.clear(at: later, reason: "failed")
+        let nulls: [String: Any] = ["updatedAt": later.timeIntervalSinceReferenceDate, "schemaVersion": 2,
+                                    "nightHRVBand": NSNull(), "nightPulseBand": NSNull(), "steps": 0]
+        let replacements = try [clear.encoded(), WatchSnapshot.empty(at: later).encoded(), full.published(at: later).encoded(),
+                                JSONSerialization.data(withJSONObject: nulls)]
+        for replacement in replacements {
+            let cache = WatchSnapshotCache(file: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            defer { try? FileManager.default.removeItem(at: cache.file) }
+            XCTAssertEqual(try cache.update(bytes, current: nil, at: now, legacy: nil)?.snapshot, packet)
+            let stored = try XCTUnwrap(cache.load(at: now, legacy: nil))
+            XCTAssertEqual(stored, packet)
+            for (key, value) in invalid {
+                var fields: [String: Any] = ["schemaVersion": 2, "updatedAt": later.timeIntervalSinceReferenceDate,
+                                             "nightHRVBand": "below", "nightPulseBand": "above"]
+                fields[key] = value
+                let bad = try JSONSerialization.data(withJSONObject: fields)
+                XCTAssertNil(try cache.update(bad, current: stored, at: later, legacy: nil), key)
+            }
+            XCTAssertEqual(try cache.load(at: later, legacy: nil), packet)
+            let updated = try XCTUnwrap(cache.update(replacement, current: stored, at: later, legacy: nil)?.snapshot)
+            XCTAssertFalse(updated.hasNightBands)
+            XCTAssertEqual(try cache.load(at: later, legacy: bytes), updated)
+            let entry = WatchSnapshotDisplay(date: later, snapshot: updated, calendar: calendar)
+            XCTAssertFalse(entry.rectangularLabel.contains("个人过往范围"))
+            XCTAssertNil(try cache.update(bytes, current: updated, at: later, legacy: nil))
+        }
+        let expired = WatchSnapshotDisplay(date: now.addingTimeInterval(86400), snapshot: packet, calendar: calendar)
+        XCTAssertNil(expired.summary)
+        XCTAssertFalse(expired.rectangularLabel.contains("个人过往范围"))
+    }
+
+    func testNightBandChangesPublishRebuildAndReloadEvenWithUnchangedScores() throws {
+        let original = try nightBandPacket()
+        let later = now.addingTimeInterval(2)
+        let before = WatchComplicationTimeline(snapshot: original, at: now, calendar: calendar)
+        let mutations: [(inout WatchSnapshot) -> Void] = [
+            { $0.nightHRVBand = .within }, { $0.nightPulseBand = .below }, { $0.nightHRVBand = nil },
+            { $0.nightPulseBand = nil }, { $0.nightHRVBand = .unavailable }, { $0.nightPulseBand = .unavailable }
+        ]
+        for change in mutations {
+            var packet = original
+            change(&packet)
+            XCTAssertEqual(WatchPublication(packet, after: original, observer: true, at: now, calendar: calendar), .wait(0))
+            guard case .send(let rebuilt) = WatchPublication(packet, after: original, observer: true, at: later, calendar: calendar)
+            else { return XCTFail("方向变化后应重建并发布") }
+            XCTAssertEqual(rebuilt.updatedAt, later)
+            XCTAssertEqual(rebuilt.readAt, now)
+            XCTAssertEqual(rebuilt.nightHRVBand, packet.nightHRVBand)
+            XCTAssertEqual(rebuilt.nightPulseBand, packet.nightPulseBand)
+            XCTAssertEqual(rebuilt.sleepDebt, original.sleepDebt)
+            let after = WatchComplicationTimeline(snapshot: rebuilt, at: later, calendar: calendar)
+            XCTAssertTrue(after.requiresReload(comparedTo: before))
+        }
+        var duplicate = original.published(at: later)
+        duplicate.readAt = later
+        XCTAssertEqual(WatchPublication(duplicate, after: original, observer: true, at: later, calendar: calendar), .skip)
+        XCTAssertEqual(WatchPublication(duplicate, after: original, observer: false, at: later, calendar: calendar), .send(duplicate))
     }
 
     func testNoSleepScoreBorrowedFromAnEarlierNight() throws {

@@ -421,7 +421,7 @@ final class RefreshTests: XCTestCase {
         let finished = XCTestExpectation(description: "刷新等待任务结束")
         var completed: [Int] = []
         let waiter = Task { @MainActor in
-            await coordinator.submit(requestAccess: false) { _ in
+            await coordinator.submit { _ in
                 for index in 1...3 {
                     if index == 2 {
                         paused.fulfill()

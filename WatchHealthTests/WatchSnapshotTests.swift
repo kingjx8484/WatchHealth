@@ -486,7 +486,8 @@ final class WatchSnapshotTests: XCTestCase {
         var queue = WatchPublicationQueue()
         queue.replace(previous)
         XCTAssertEqual(queue.next(after: nil, at: now, calendar: calendar), .send(previous))
-        queue.didSubmit()
+        XCTAssertNil(queue.finish(.send(previous), replacing: nil, water: .skip, replacingWater: nil,
+                                  at: now, calendar: calendar))
         let rollback = now.addingTimeInterval(-120)
         queue.replace(.empty(at: rollback))
         XCTAssertEqual(queue.next(after: previous, at: rollback, calendar: calendar), .wait(120))
@@ -515,7 +516,8 @@ final class WatchSnapshotTests: XCTestCase {
         queue.replace(same)
         XCTAssertEqual(queue.next(after: previous, at: later, calendar: calendar), .send(same))
         XCTAssertEqual(queue.next(after: previous, at: later, calendar: calendar), .send(same))
-        queue.didSubmit()
+        XCTAssertNil(queue.finish(.send(same), replacing: previous, water: .skip, replacingWater: nil,
+                                  at: later, calendar: calendar))
         queue.replace(same)
         XCTAssertEqual(queue.next(after: same, at: later, calendar: calendar), .skip)
         let clear = WatchSnapshot.empty(at: later.addingTimeInterval(1))

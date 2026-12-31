@@ -34,6 +34,7 @@ struct AnalysisPage: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selection = AnalysisSelection()
+    @State private var favorites = AnalysisFavorites.load()
     @State private var loaded: (request: ReportRequest, history: AnalysisHistory)?
     @State private var showingWeeklyReport = false
     private var period: TrendPeriod { selection.period }
@@ -51,7 +52,7 @@ struct AnalysisPage: View {
             } content: {
                 if trend.showsAccessGuide { HealthAccessPanel() }
                 AnalysisTrendCard(metric: $selection.metric, comparisonMetric: $selection.comparisonMetric,
-                                  dismissedNoticeDay: $selection.dismissedNoticeDay, trend: trend,
+                                  dismissedNoticeDay: $selection.dismissedNoticeDay, favorites: $favorites, trend: trend,
                                   readings: trend.readings(goals: home.goals.values)).id(Anchor.trend)
                 if let history = trend.visibleHistory {
                     AnalysisInsightsCard(history: history, period: period, goal: home.goals.values.sleep)
@@ -111,9 +112,21 @@ struct AnalysisPage: View {
 
     private func metricGrid(_ history: AnalysisHistory?, proxy: ScrollViewProxy) -> some View {
         LazyVGrid(columns: DashboardLayout(typeSize: typeSize).metricColumns, spacing: 14) {
-            ForEach(AnalysisMetric.allCases, id: \.self) { option in
+            ForEach(favorites.orderedMetrics(), id: \.self) { option in
                 let reading = AnalysisGridReading(metric: option, period: period, history: history, access: home.access)
-                metricButton(option, reading: reading, proxy: proxy)
+                HealthCard(inset: 16) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        metricButton(option, reading: reading, proxy: proxy)
+                        Divider()
+                        AnalysisFavoriteButton(metric: option, favorites: $favorites)
+                            .buttonStyle(.plain).foregroundStyle(option.color)
+                    }
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .strokeBorder(metric == option ? option.color : .clear, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
             }
         }
     }
@@ -124,31 +137,56 @@ struct AnalysisPage: View {
             selection.selectFromGrid(option)
             withAnimation { proxy.scrollTo(Anchor.trend, anchor: .top) }
         } label: {
-            HealthCard(inset: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        IconBadge(symbol: option.symbol, color: option.color, size: 40)
-                        Spacer(minLength: 0)
-                        if selected {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(option.color)
-                                .font(.title3).accessibilityHidden(true)
-                        }
-                    }
-                    Text(option.rawValue).font(.title3.bold())
-                    if reading.unit.isEmpty {
-                        Text(reading.value).font(.headline).foregroundStyle(HealthStyle.muted)
-                    } else {
-                        ReadingLine(value: reading.value, unit: reading.unit)
-                        if let note = reading.note { Text(note).font(.footnote).foregroundStyle(HealthStyle.muted) }
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    IconBadge(symbol: option.symbol, color: option.color, size: 40)
+                    Spacer(minLength: 0)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(option.color)
+                            .font(.title3).accessibilityHidden(true)
                     }
                 }
-                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Text(option.rawValue).font(.title3.bold())
+                if reading.unit.isEmpty {
+                    Text(reading.value).font(.headline).foregroundStyle(HealthStyle.muted)
+                } else {
+                    ReadingLine(value: reading.value, unit: reading.unit)
+                    if let note = reading.note { Text(note).font(.footnote).foregroundStyle(HealthStyle.muted) }
+                }
             }
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(selected ? option.color : .clear, lineWidth: 2))
+            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityLabel(option.rawValue).accessibilityValue(reading.accessibilityValue)
+    }
+}
+
+private struct AnalysisFavoriteButton: View {
+    let metric: AnalysisMetric
+    @Binding var favorites: AnalysisFavorites
+    var inMenu = false
+
+    var body: some View {
+        let saved = favorites.contains(metric)
+        let action = saved ? "取消收藏" : "收藏"
+        let symbol = saved ? "star.fill" : "star"
+        Button {
+            favorites = AnalysisFavorites.update(metric, favorite: !saved)
+        } label: {
+            if inMenu {
+                Label(saved ? "取消收藏" : "收藏当前项", systemImage: symbol)
+            } else {
+                Label(saved ? "已收藏" : "收藏", systemImage: symbol)
+                    .font(.headline).multilineTextAlignment(.leading).lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+        }
+        .accessibilityLabel(Text("\(action)\(metric.rawValue)"))
+        .accessibilityHint(Text(saved ? "恢复原有排序" : "按收藏先后置顶"))
     }
 }
 
@@ -185,6 +223,7 @@ private struct AnalysisTrendCard: View {
     @Binding var metric: AnalysisMetric
     @Binding var comparisonMetric: AnalysisMetric?
     @Binding var dismissedNoticeDay: Date?
+    @Binding var favorites: AnalysisFavorites
     let trend: AnalysisTrend
     let readings: TrendReadings
     @State private var selectedDay: Date?
@@ -197,10 +236,12 @@ private struct AnalysisTrendCard: View {
                 CardRow {
                     Menu {
                         Picker("选择指标", selection: $metric) {
-                            ForEach(AnalysisMetric.allCases, id: \.self) { option in
-                                Label(option.rawValue, systemImage: option.symbol).tag(option)
+                            ForEach(favorites.orderedMetrics(), id: \.self) { option in
+                                metricLabel(option).tag(option)
                             }
                         }
+                        Divider()
+                        AnalysisFavoriteButton(metric: metric, favorites: $favorites, inMenu: true)
                     } label: {
                         HStack(spacing: 6) {
                             CardHeading(title: metric.rawValue, symbol: metric.symbol, color: metric.color, font: .title2.bold())
@@ -263,12 +304,18 @@ private struct AnalysisTrendCard: View {
         .onChange(of: trend.days) { selectedDay = nil }
     }
 
+    private func metricLabel(_ option: AnalysisMetric) -> some View {
+        let saved = favorites.contains(option)
+        return Label(option.rawValue, systemImage: saved ? "star.fill" : option.symbol)
+            .accessibilityLabel(Text(saved ? "\(option.rawValue)，已收藏" : option.rawValue))
+    }
+
     private var comparisonMenu: some View {
         Menu {
             Picker("对比指标", selection: $comparisonMetric) {
                 Text("关闭对比").tag(Optional<AnalysisMetric>.none)
-                ForEach(AnalysisMetric.allCases.filter { $0 != metric }, id: \.self) { option in
-                    Label(option.rawValue, systemImage: option.symbol).tag(Optional(option))
+                ForEach(favorites.orderedMetrics(excluding: metric), id: \.self) { option in
+                    metricLabel(option).tag(Optional(option))
                 }
             }
         } label: {

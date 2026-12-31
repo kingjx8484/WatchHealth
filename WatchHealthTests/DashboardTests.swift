@@ -148,14 +148,15 @@ final class DashboardTests: XCTestCase {
     func testQueuedAuthorizationSurvivesOrdinaryRefreshesAndIsConsumedOnce() {
         var queue = RefreshQueue()
         XCTAssertNil(queue.take())
-        queue.enqueue(requestAccess: false)
-        queue.enqueue(requestAccess: true)
-        queue.enqueue(requestAccess: false)
-        XCTAssertEqual(queue.take(), .requestAccess)
+        let selection: Set<String> = [HealthMetric.sleep.id]
+        queue.enqueue(requesting: [])
+        queue.enqueue(requesting: selection)
+        queue.enqueue(requesting: [])
+        XCTAssertEqual(queue.take(), selection)
         XCTAssertNil(queue.take())
-        queue.enqueue(requestAccess: false)
-        queue.enqueue(requestAccess: false)
-        XCTAssertEqual(queue.take(), .refresh)
+        queue.enqueue(requesting: [])
+        queue.enqueue(requesting: [])
+        XCTAssertEqual(queue.take(), Set<String>())
         XCTAssertNil(queue.take())
     }
 

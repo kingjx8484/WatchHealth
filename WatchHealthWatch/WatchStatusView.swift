@@ -86,11 +86,33 @@ struct WatchStatusView: View {
         if snapshot.sleepOngoing == true {
             Label("睡眠记录中", systemImage: "moon.fill").font(.headline).foregroundStyle(.cyan)
             metric("暂计时长", value: snapshot.sleepText, color: .cyan)
-            note("结束记录后，再查看睡眠与恢复评分。")
+            note("记录结束后再查看评分、待补时长和建议。")
         } else {
             score("睡眠分", value: snapshot.sleepScore, color: .cyan)
             metric("夜间睡眠", value: snapshot.sleepText, color: .cyan)
             note(snapshot.sleepScore == nil ? "暂无睡眠参考分，请在手机查看分期。" : "按手机上的睡眠目标估算。")
+            if let debt = snapshot.sleepDebt {
+                Divider()
+                metric("睡眠债", value: debt.coverage, color: .cyan)
+                metric("待补时长", value: debt.missing, color: .cyan)
+                metric(debt.suggestionTitle, value: debt.suggestion, color: .cyan)
+                note(debt.limit)
+                if debt.isTrial {
+                    note("至少有 \(SleepDebtLimits.minimumBedtimeNights) 晚有效记录，手机才会估算入睡时刻。")
+                }
+            }
+            if snapshot.hasNightBands {
+                Divider()
+                Text("个人过往范围").font(.headline).accessibilityAddTraits(.isHeader)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let band = snapshot.nightHRVBand {
+                    metric("夜间心率变异性", value: band.label, color: .cyan)
+                }
+                if let band = snapshot.nightPulseBand {
+                    metric("静息心率", value: band.label, color: .cyan)
+                }
+                note("只看记录起点落在睡眠分期内的样本。每项与此前 28 晚相比，至少需 3 晚有效记录。")
+            }
         }
     }
 

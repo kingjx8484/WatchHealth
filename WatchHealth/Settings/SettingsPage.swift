@@ -37,6 +37,7 @@ struct SettingsPage: View {
             HealthAccessPanel(onReadStatus: { showsReadStatus = true })
             TodayCardEditor()
             goalsCard
+            WaterReminderCard(reminders: home.waterReminders)
             PageLinkCard(route: .export, title: "数据导出", symbol: "square.and.arrow.up", color: tab.tint,
                          detail: "选择指标与时间范围，生成 JSON 或 CSV 文件")
             syncCard
@@ -65,6 +66,17 @@ struct SettingsPage: View {
                 }
                 Text("睡眠时长、锻炼和每杯容量需确认保存。起床时间等其他调整立即生效。")
                     .font(.subheadline).foregroundStyle(HealthStyle.muted)
+                Divider()
+                CardRow {
+                    Text("达标小庆祝").font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
+                } trailing: {
+                    Toggle("达标小庆祝", isOn: Binding(get: { home.celebrations.enabled },
+                                                      set: { home.celebrations.enabled = $0 }))
+                        .labelsHidden().frame(minHeight: 52)
+                }
+                Text("达标时手机轻振并短暂显示徽章，每项目标每天一次。当天补记也算，后台收到的打卡和往日记录不补弹。")
+                    .font(.body).foregroundStyle(HealthStyle.muted).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -131,10 +143,12 @@ struct SettingsPage: View {
                 Label("数据保存在你的设备上", systemImage: "lock.shield.fill").font(.headline)
                 Text("手机只读你允许的健康记录，不联网上传。导出文件由你主动分享。")
                     .font(.body).foregroundStyle(HealthStyle.muted)
-                DisclosureGroup("评分依据与手表同步") {
+                DisclosureGroup("评分依据与数据同步") {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("恢复分参考夜间记录，睡眠参考分采用已确认的时长目标。压力参考比较今日心率变异性日均值与此前 28 天的个人记录，不是实时测量或医学诊断。")
-                        Text("配对手表接收恢复分、睡眠分和时长、压力参考分、心率变异性日均值、今日状态、步数、活动圆环和报告时间。表盘只读手表上的健康摘要。")
+                        Text("桌面小组件只读取本机保存的恢复分、睡眠时长、步数和更新时间。跨日或切换时区后，请打开应用刷新。")
+                        Text("配对手表接收恢复分、睡眠分和时长、近 7 晚有效晚数、待补与建议时长、压力参考分、心率变异性日均值、今日状态、步数、活动圆环和报告时间。表盘只读手表上的健康摘要。")
+                        Text("夜间心率变异性和静息心率只同步与个人过往范围的比较结果，不发送夜间数值或范围上下限。静息心率取自睡眠分期内开始的静息心率记录，不用普通心率代替。")
                         Text("喝水进度单独同步。喝水与慢呼吸由手机逐笔保存，不写入“健康”。")
                     }
                     .padding(.top, 10).font(.subheadline).foregroundStyle(HealthStyle.muted)
@@ -149,15 +163,23 @@ struct SettingsPage: View {
 private struct HealthReadStatusView: View {
     @Environment(HomeModel.self) private var home
     @Environment(\.dismiss) private var dismiss
+    @State private var showsReadGuide = false
 
     var body: some View {
         let readings = home.currentReadings
-        let status = HealthReadStatus(access: home.access, pending: home.manager?.pendingReadIDs ?? [],
-                                      readings: readings, isRefreshing: home.isRefreshing)
+        let status = home.readStatus
         NavigationStack {
             List {
                 Section {
                     Text(status.message).font(.title3.bold())
+                    ReadRequestWarning()
+                    if home.authorization.requestsAuthorization {
+                        Button { showsReadGuide = true } label: {
+                            Text("分步选择读取项目").font(.headline).fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: 50)
+                        }
+                        .disabled(!home.authorization.canRequest)
+                    }
                     if home.access == .requested, readings.day != nil {
                         Text("暂无记录不等于拒绝读取，单项有记录也不代表全部已授权。")
                             .font(.subheadline).foregroundStyle(HealthStyle.muted)
@@ -199,6 +221,7 @@ private struct HealthReadStatusView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
         }
+        .modifier(ReadGuidePresenter(isPresented: $showsReadGuide))
     }
 
     private func color(for state: HealthReadStatus.State) -> Color {

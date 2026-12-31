@@ -226,6 +226,7 @@ struct Dashboard: Sendable {
     var failedRecovery: Set<String> = []
     var readAt: Date?
     var stress: DailyStress?
+    var tonightOngoing: QueryResult<Bool> = .empty
 
     func state(restingRate: Double?) -> DailyState? {
         guard !recovery.night.isOngoing else { return nil }

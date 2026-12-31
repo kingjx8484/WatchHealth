@@ -269,6 +269,256 @@ final class AnalysisTests: XCTestCase {
         }
     }
 
+    func testAnalysisFavoritesEveryOrderedPrefixAndComparisonExclusion() {
+        let catalog: [AnalysisMetric] = [.stress, .variability, .resting, .sleep, .exercise, .daylight]
+        var visited = 0
+        func verify(_ favorites: AnalysisFavorites, pinned: [AnalysisMetric], remaining: [AnalysisMetric]) {
+            visited += 1
+            let expected = pinned + remaining
+            XCTAssertEqual(favorites.orderedMetrics(), expected)
+            for primary in catalog {
+                XCTAssertEqual(favorites.orderedMetrics(excluding: primary), expected.filter { $0 != primary })
+            }
+            for next in remaining {
+                let updated = favorites.setting(next, favorite: true)
+                XCTAssertEqual(updated.setting(next, favorite: false), favorites)
+                verify(updated, pinned: pinned + [next], remaining: remaining.filter { $0 != next })
+            }
+        }
+        verify(AnalysisFavorites(), pinned: [], remaining: catalog)
+        XCTAssertEqual(visited, 1957)
+    }
+
+    func testAnalysisFavoriteNoOpDoesNotRewriteMixedLegacyStorage() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "WatchHealth.analysisFavorites"
+        let mixed = ["future", "运动分钟", "exercise", "", "睡眠时长", "future"]
+        defaults.set(mixed, forKey: key)
+        let saved = AnalysisFavorites.update(.exercise, favorite: true, in: defaults)
+        let unchanged = AnalysisFavorites.update(.daylight, favorite: false, in: defaults)
+        XCTAssertEqual(unchanged, saved)
+        XCTAssertEqual(saved.orderedMetrics(), [.exercise, .sleep, .stress, .variability, .resting, .daylight])
+        XCTAssertEqual(defaults.stringArray(forKey: key), mixed)
+        let changed = AnalysisFavorites.update(.daylight, favorite: true, in: defaults)
+        XCTAssertEqual(defaults.stringArray(forKey: key), ["future", "exercise", "sleep", "daylight"])
+        XCTAssertEqual(changed.orderedMetrics(excluding: .sleep), [.exercise, .daylight, .stress, .variability, .resting])
+    }
+
+    func testAnalysisFavoriteStaleRemovalPreservesNewOrderingAndRepinsAtTail() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "WatchHealth.analysisFavorites"
+        defaults.set(["exercise", "sleep"], forKey: key)
+        let earlier = AnalysisFavorites.load(from: defaults)
+        defaults.set(["日光分钟", "future-a", "睡眠时长", "future-b", "resting", "sleep"], forKey: key)
+        let removed = AnalysisFavorites.update(.sleep, favorite: !earlier.contains(.sleep), in: defaults)
+        XCTAssertFalse(removed.contains(.exercise))
+        XCTAssertEqual(removed.orderedMetrics(), [.daylight, .resting, .stress, .variability, .sleep, .exercise])
+        XCTAssertEqual(defaults.stringArray(forKey: key), ["daylight", "future-a", "future-b", "resting"])
+        let repinned = AnalysisFavorites.update(.sleep, favorite: true, in: defaults)
+        XCTAssertEqual(repinned.orderedMetrics(), [.daylight, .resting, .sleep, .stress, .variability, .exercise])
+        XCTAssertEqual(AnalysisFavorites.load(from: defaults), repinned)
+    }
+
+    func testAnalysisFavoritesUseTapOrderAndRestoreOriginalPositionsWhenRemoved() {
+        var favorites = AnalysisFavorites()
+        XCTAssertEqual(favorites.orderedMetrics(), AnalysisMetric.allCases)
+        favorites.toggle(.daylight)
+        favorites.toggle(.sleep)
+        favorites.toggle(.resting)
+        XCTAssertEqual(favorites.orderedMetrics(), [.daylight, .sleep, .resting, .stress, .variability, .exercise])
+        favorites.toggle(.sleep)
+        XCTAssertFalse(favorites.contains(.sleep))
+        XCTAssertEqual(favorites.orderedMetrics(), [.daylight, .resting, .stress, .variability, .sleep, .exercise])
+        favorites.toggle(.sleep)
+        XCTAssertEqual(favorites.orderedMetrics(), [.daylight, .resting, .sleep, .stress, .variability, .exercise])
+        for metric in [AnalysisMetric.resting, .sleep, .daylight] { favorites.toggle(metric) }
+        XCTAssertEqual(favorites.orderedMetrics(), AnalysisMetric.allCases)
+    }
+
+    func testEveryAnalysisFavoriteSubsetExcludesOnlyThePrimaryFromComparison() {
+        let metrics = AnalysisMetric.allCases
+        for mask in 0..<(1 << metrics.count) {
+            var favorites = AnalysisFavorites()
+            var pinned: [AnalysisMetric] = []
+            for index in metrics.indices.reversed() where mask & (1 << index) != 0 {
+                pinned.append(metrics[index])
+                favorites.toggle(metrics[index])
+            }
+            let expected = pinned + metrics.filter { !pinned.contains($0) }
+            XCTAssertEqual(favorites.orderedMetrics(), expected)
+            for primary in metrics {
+                XCTAssertEqual(favorites.orderedMetrics(excluding: primary), expected.filter { $0 != primary })
+                XCTAssertEqual(favorites.contains(primary), pinned.contains(primary))
+            }
+        }
+    }
+
+    func testAnalysisFavoritesRoundTripAcrossDefaultsInstancesIncludingLastRemoval() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var favorites = AnalysisFavorites.load(from: defaults)
+        XCTAssertEqual(favorites, AnalysisFavorites())
+        favorites.toggle(.exercise)
+        favorites.toggle(.variability)
+        favorites.save(to: defaults)
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
+        var restored = AnalysisFavorites.load(from: reopened)
+        XCTAssertEqual(restored, favorites)
+        XCTAssertEqual(restored.orderedMetrics(), [.exercise, .variability, .stress, .resting, .sleep, .daylight])
+        restored.toggle(.exercise)
+        restored.save(to: reopened)
+        XCTAssertEqual(AnalysisFavorites.load(from: defaults).orderedMetrics().first, .variability)
+        restored.toggle(.variability)
+        restored.save(to: reopened)
+        XCTAssertEqual(AnalysisFavorites.load(from: defaults), AnalysisFavorites())
+    }
+
+    func testAnalysisFavoritesNormalizeTitlesAndIDsAndPreserveUnknownPreferences() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stored: [Any] = ["睡眠时长", "future", "sleep", 42, "压力", "", "variability", "心率变异性", "future"]
+        defaults.set(stored, forKey: "WatchHealth.analysisFavorites")
+        var favorites = AnalysisFavorites.load(from: defaults)
+        XCTAssertEqual(favorites.orderedMetrics(), [.sleep, .stress, .variability, .resting, .exercise, .daylight])
+        favorites.toggle(.stress)
+        favorites.toggle(.daylight)
+        favorites.save(to: defaults)
+        XCTAssertEqual(defaults.stringArray(forKey: "WatchHealth.analysisFavorites"), ["sleep", "future", "variability", "daylight"])
+        XCTAssertEqual(AnalysisFavorites.load(from: defaults), favorites)
+    }
+
+    func testAnalysisFavoriteMigrationRecognizesAllSixTitlesAndKeepsFirstOccurrence() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "WatchHealth.analysisFavorites"
+        let titles = ["日光分钟", "睡眠时长", "运动分钟", "静息心率", "心率变异性", "压力"]
+        let identifiers = ["daylight", "sleep", "exercise", "resting", "variability", "stress"]
+        let stored = titles + Array(identifiers.reversed())
+        defaults.set(stored, forKey: key)
+        let migrated = AnalysisFavorites.load(from: defaults)
+        XCTAssertEqual(migrated.orderedMetrics(), [.daylight, .sleep, .exercise, .resting, .variability, .stress])
+        XCTAssertTrue(AnalysisMetric.allCases.allSatisfy { migrated.contains($0) })
+        XCTAssertEqual(defaults.stringArray(forKey: key), stored)
+        migrated.save(to: defaults)
+        XCTAssertEqual(defaults.stringArray(forKey: key), identifiers)
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
+        XCTAssertEqual(AnalysisFavorites.load(from: reopened), migrated)
+    }
+
+    func testAnalysisFavoriteEditMergesWithChangesSinceThePageLoaded() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "WatchHealth.analysisFavorites"
+        defaults.set(["睡眠时长", "exercise"], forKey: key)
+        let page = AnalysisFavorites.load(from: defaults)
+        let other = try XCTUnwrap(UserDefaults(suiteName: suite))
+        other.set(["future", "日光分钟", "sleep", "睡眠时长"], forKey: key)
+        let updated = AnalysisFavorites.update(.resting, favorite: !page.contains(.resting), in: defaults)
+        XCTAssertEqual(other.stringArray(forKey: key), ["future", "daylight", "sleep", "resting"])
+        XCTAssertFalse(updated.contains(.exercise))
+        XCTAssertEqual(updated.orderedMetrics(excluding: .sleep), [.daylight, .resting, .stress, .variability, .exercise])
+        XCTAssertEqual(updated, AnalysisFavorites.load(from: other))
+    }
+
+    func testRepeatedAnalysisFavoriteIntentDoesNotToggleOrReorderExistingItems() {
+        let empty = AnalysisFavorites()
+        let first = empty.setting(.sleep, favorite: true)
+        let second = first.setting(.exercise, favorite: true)
+        XCTAssertEqual(second.setting(.sleep, favorite: true), second)
+        XCTAssertEqual(second.setting(.stress, favorite: false), second)
+        XCTAssertEqual(second.setting(.exercise, favorite: false), first)
+        XCTAssertEqual(first.setting(.sleep, favorite: false), empty)
+        XCTAssertEqual(second.orderedMetrics(), [.sleep, .exercise, .stress, .variability, .resting, .daylight])
+    }
+
+    func testRemovingLastKnownAnalysisFavoriteKeepsUnknownIDsAcrossReloads() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "WatchHealth.analysisFavorites"
+        defaults.set(["future-a", "睡眠时长", "future-b", "sleep"], forKey: key)
+        let removed = AnalysisFavorites.update(.sleep, favorite: false, in: defaults)
+        XCTAssertEqual(removed.orderedMetrics(), AnalysisMetric.allCases)
+        XCTAssertEqual(defaults.stringArray(forKey: key), ["future-a", "future-b"])
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
+        XCTAssertEqual(AnalysisFavorites.update(.sleep, favorite: false, in: reopened), removed)
+        let added = AnalysisFavorites.update(.exercise, favorite: true, in: reopened)
+        XCTAssertEqual(added.orderedMetrics().first, .exercise)
+        XCTAssertEqual(defaults.stringArray(forKey: key), ["future-a", "future-b", "exercise"])
+    }
+
+    func testAnalysisFavoritesDoNotReplaceLegacyDismissalOrTodayCardOrder() throws {
+        let suite = "WatchHealthTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "WatchHealth.baselineDismissed")
+        var favorites = AnalysisFavorites.load(from: defaults)
+        favorites.toggle(.daylight)
+        favorites.save(to: defaults)
+        XCTAssertNil(defaults.object(forKey: "WatchHealth.todayCards"))
+        XCTAssertTrue(TodayCardPreferences.load(from: defaults).hidden.contains(.baseline))
+        var cards = TodayCardPreferences(order: [.metrics, .activity], hidden: [.habits])
+        cards.save(to: defaults)
+        favorites.toggle(.resting)
+        favorites.save(to: defaults)
+        XCTAssertEqual(TodayCardPreferences.load(from: defaults), cards)
+        cards.restoreDefaults()
+        cards.save(to: defaults)
+        XCTAssertEqual(AnalysisFavorites.load(from: defaults), favorites)
+        XCTAssertTrue(defaults.bool(forKey: "WatchHealth.baselineDismissed"))
+    }
+
+    func testFavoriteOrderingKeepsOverlayRolesUntilGridSelectionSwapsThem() throws {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [
+            .exercise: [point(0, 0)], .resting: [point(0, 62)]
+        ])
+        var selection = AnalysisSelection()
+        selection.period = .month
+        selection.metric = .exercise
+        selection.comparisonMetric = .resting
+        selection.dismissedNoticeDay = day(0)
+        selection.gridExpanded = true
+        var favorites = AnalysisFavorites()
+        favorites.toggle(.resting)
+        favorites.toggle(.exercise)
+        let overlay = try XCTUnwrap(AnalysisOverlay(selection: selection, history: history))
+        XCTAssertEqual(overlay.primary.metric, .exercise)
+        XCTAssertEqual(overlay.secondary.metric, .resting)
+        XCTAssertEqual(overlay.primary.value(on: day(0)), 0)
+        XCTAssertEqual(favorites.orderedMetrics(excluding: selection.metric).first, .resting)
+        XCTAssertTrue(selection.gridExpanded)
+        XCTAssertEqual(selection.dismissedNoticeDay, day(0))
+        let first = try XCTUnwrap(favorites.orderedMetrics().first)
+        selection.selectFromGrid(first)
+        let swapped = try XCTUnwrap(AnalysisOverlay(selection: selection, history: history))
+        XCTAssertEqual(swapped.primary.metric, .resting)
+        XCTAssertEqual(swapped.secondary.metric, .exercise)
+        XCTAssertEqual(swapped.defaultDay, overlay.defaultDay)
+        XCTAssertEqual(swapped.period, .month)
+        XCTAssertFalse(selection.gridExpanded)
+        XCTAssertNil(selection.dismissedNoticeDay)
+        XCTAssertEqual(favorites.orderedMetrics(excluding: selection.metric).first, .exercise)
+    }
+
+    func testFavoriteGridPreservesPendingFailedEmptyAndRealZeroReadings() {
+        let history = AnalysisHistory(at: day(0), calendar: calendar, daily: [.exercise: [point(0, 0)]],
+                                      failed: [.resting], pending: [.sleep])
+        var favorites = AnalysisFavorites()
+        for metric in [AnalysisMetric.sleep, .resting, .daylight, .exercise] { favorites.toggle(metric) }
+        let labels = favorites.orderedMetrics().prefix(4).map { metric in
+            AnalysisGridReading(metric: metric, period: .week, history: history, access: .requested).accessibilityValue
+        }
+        XCTAssertEqual(labels, ["待授权", "读取失败", "无记录", "本期中位数 0 分钟"])
+    }
+
     func testGridAndMenuShareSelectionAndGridCollapsesEvenWhenReselecting() {
         var selection = AnalysisSelection()
         XCTAssertFalse(selection.gridExpanded)

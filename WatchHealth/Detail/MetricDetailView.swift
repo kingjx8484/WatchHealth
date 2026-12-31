@@ -30,7 +30,8 @@ struct MetricDetailView: View {
         }
         .modifier(AdaptivePickerLayout())
 
-        MetricTrendPanel(metric: metric, manager: manager, period: period)
+        MetricTrendPanel(metric: metric, manager: manager, period: period,
+                         showsExerciseDetails: metric.id == HealthMetric.exerciseTime.id)
     }
 }
 
@@ -40,6 +41,7 @@ struct MetricTrendPanel: View {
     let metric: HealthMetric
     let manager: HealthKitManager
     let period: TrendPeriod
+    var showsExerciseDetails = false
     @State private var trend: DetailResponse<MetricTrend>?
     @State private var attempt = 0
 
@@ -54,7 +56,7 @@ struct MetricTrendPanel: View {
             case .some(.failed):
                 Button("趋势读取失败，点击重试") { attempt += 1 }
             case .some(.value(let data)):
-                MetricTrendChart(trend: data)
+                MetricTrendChart(trend: data, exerciseGoal: showsExerciseDetails ? home.goals.values[.exercise] : nil)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

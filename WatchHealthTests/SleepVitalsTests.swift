@@ -14,6 +14,131 @@ final class SleepVitalsTests: XCTestCase {
         ], within: DateInterval(start: date(start - 60), end: date(start + 180)))
     }
 
+    private func nightSamples(_ values: [Double?]) -> [TimedReading] {
+        values.enumerated().compactMap { offset, value in
+            guard let value else { return nil }
+            return TimedReading(date: date(10 - offset * 1440), value: value)
+        }
+    }
+
+    func testNightBandsUseInclusivePersonalBoundariesAndIndependentDirections() {
+        let nights = [night(0), night(-1), night(-2), night(-3)]
+        let cases: [(Double, WatchNightBand, WatchNightBand)] = [
+            (29, .below, .above), (30, .within, .within), (40, .within, .within),
+            (50, .within, .within), (51, .above, .below)
+        ]
+        for (current, variability, resting) in cases {
+            let samples = nightSamples([current, 30, 40, 50])
+            let opposite = nightSamples([80 - current, 30, 40, 50])
+            let sleep = SleepVitals(newestFirst: nights, samples: [.variability: samples])
+            let report = Dashboard.aggregateRecovery(sleep: .value(Array(nights.reversed())), hrv: .value(samples),
+                                                      restingHeartRate: .value(opposite)).0
+            XCTAssertEqual(report.nightHRVStatus, sleep.comparisons[.variability]?.status)
+            XCTAssertEqual(WatchNightBand(report.nightHRVStatus), variability)
+            XCTAssertEqual(WatchNightBand(report.nightRestingStatus), resting)
+        }
+    }
+
+    func testNightRestingFailureIsDiagnosedWithoutDowngradingRecovery() throws {
+        let nights = [night(0), night(-1), night(-2), night(-3)]
+        let samples = nightSamples([29, 30, 40, 50])
+        let (report, failed) = Dashboard.aggregateRecovery(sleep: .value(nights), hrv: .value(samples),
+                                                           heartRate: .value(samples), restingHeartRate: .failed)
+        let resting = HKQuantityTypeIdentifier.restingHeartRate.rawValue
+        XCTAssertEqual(failed, [resting])
+        XCTAssertNil(report.nightRestingStatus)
+        XCTAssertEqual(report.nightHRVStatus, .below)
+        let day = DashboardDay(at: date(180))
+        var readings = TodayReadings()
+        readings.prepare(for: day, access: .requested)
+        readings.dashboard = Dashboard(recovery: report, failedRecovery: failed)
+        readings.snapshots[resting] = MetricSnapshot(latest: .empty, today: .value(.quantity(62, .perMinute)))
+        XCTAssertTrue(readings.hasReadFailures)
+        let status = HealthReadStatus(access: .requested, pending: [], readings: readings, isRefreshing: false)
+        let row = try XCTUnwrap(status.groups.flatMap(\.items).first { $0.id == resting })
+        XCTAssertEqual(row.state, .partial)
+        XCTAssertEqual(row.failures, ["夜间个人过往范围"])
+        let cards = TodayCards(readings: readings, day: day, access: .requested, refreshing: false, counts: nil)
+        XCTAssertNotNil(cards.recoveryBasis)
+        XCTAssertFalse(cards.recoveryMessage.contains("失败"))
+    }
+
+    func testNightRestingEmptyReadIsNotAQueryFailure() {
+        let (report, failed) = Dashboard.aggregateRecovery(sleep: .value([night(0), night(-1), night(-2), night(-3)]),
+                                                           restingHeartRate: .empty)
+        XCTAssertTrue(failed.isEmpty)
+        XCTAssertNil(report.nightRestingStatus)
+    }
+
+    func testNightBandsRespectAwakeGapsAndNeverSubstituteOrdinaryPulseForResting() {
+        let nights = [night(0), night(-1), night(-2), night(-3)]
+        let history = nightSamples([nil, 30, 40, 50])
+        let valid = [TimedReading(date: date(0), value: 30), TimedReading(date: date(40), value: 70)]
+        let excluded = [-1, 20, 39, 120].map { TimedReading(date: date($0), value: 99) }
+        let samples = history + valid + excluded
+        let pulse = nightSamples([29, 30, 40, 50])
+        let ordinary = Dashboard.aggregateRecovery(sleep: .value(nights), hrv: .value(samples), heartRate: .value(pulse)).0
+        let report = Dashboard.aggregateRecovery(sleep: .value(nights), hrv: .value(samples), heartRate: .value(pulse),
+                                                  restingHeartRate: .value(samples)).0
+        XCTAssertEqual(report.night.hrv, 50)
+        XCTAssertEqual(report.nightHRVStatus, .within)
+        XCTAssertEqual(report.night.heartRate, 29)
+        XCTAssertNil(ordinary.nightRestingStatus)
+        XCTAssertEqual(report.nightRestingStatus, .within)
+        XCTAssertEqual(ordinary.score, report.score)
+        XCTAssertEqual(ordinary.pulseDifference, report.pulseDifference)
+    }
+
+    func testNightBandsNeedThreePriorNightsWithinTwentyEightCalendarSlots() {
+        let nights = (0...29).map { night(-$0) }
+        var values = Array<Double?>(repeating: nil, count: nights.count)
+        values[0] = 51
+        values[1] = 30
+        values[2] = 40
+        values[3] = Double.nan
+        values[4] = 0
+        values[5] = Double.infinity
+        values[29] = 90
+        func report(_ readings: [Double?]) -> RecoveryReport {
+            let samples = nightSamples(readings)
+            return Dashboard.aggregateRecovery(sleep: .value(nights), hrv: .value(samples), restingHeartRate: .value(samples)).0
+        }
+        let sparse = report(values)
+        XCTAssertEqual(WatchNightBand(sparse.nightHRVStatus), .unavailable)
+        XCTAssertEqual(WatchNightBand(sparse.nightRestingStatus), .unavailable)
+        values[28] = 50
+        let enough = report(values)
+        XCTAssertEqual(enough.nightHRVStatus, .above)
+        XCTAssertEqual(enough.nightRestingStatus, .above)
+        values[0] = nil
+        XCTAssertNil(report(values).nightHRVStatus)
+        XCTAssertNil(report(values).nightRestingStatus)
+    }
+
+    func testNightRestingQuerySkipsUnfinishedAbsentAndTooSparseSleepWindows() {
+        let history = [night(-1), night(-2), night(-3)]
+        let empty = SleepSummary(segments: [], within: DateInterval(start: date(-60), end: date(180)))
+        let ongoing = SleepSummary(segments: [.init(stage: .asleepCore, start: date(0), end: date(150))],
+                                   within: DateInterval(start: date(-60), end: date(90)), asOf: date(90))
+        XCTAssertTrue(ongoing.isOngoing)
+        XCTAssertFalse(Dashboard.canCompareNightResting(newestFirst: []))
+        XCTAssertFalse(Dashboard.canCompareNightResting(newestFirst: history))
+        XCTAssertTrue(Dashboard.canCompareNightResting(newestFirst: [night(0)] + history))
+        let gaps = (3...28).map { offset in
+            let start = date(-offset * 1440)
+            return SleepSummary(segments: [], within: DateInterval(start: start, duration: 3600))
+        }
+        XCTAssertFalse(Dashboard.canCompareNightResting(newestFirst: [night(0), night(-1), night(-2)] + gaps + [night(-29)]))
+        let samples = nightSamples([29, 30, 40, 50])
+        for current in [empty, ongoing] {
+            let nights = [current] + history
+            XCTAssertFalse(Dashboard.canCompareNightResting(newestFirst: nights))
+            let report = Dashboard.aggregateRecovery(sleep: .value(nights), hrv: .value(samples), restingHeartRate: .value(samples)).0
+            XCTAssertNil(report.nightHRVStatus)
+            XCTAssertNil(report.nightRestingStatus)
+        }
+    }
+
     func testVitalQueryTypesAndUnitsMatchTheReadOnlyCatalog() throws {
         let identifiers = Set(SleepVital.allCases.map { $0.identifier.rawValue })
         XCTAssertEqual(identifiers.count, 5)

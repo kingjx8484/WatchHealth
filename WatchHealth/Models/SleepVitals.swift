@@ -49,6 +49,7 @@ enum SleepVital: String, CaseIterable, Sendable {
 }
 
 struct VitalComparison: Sendable {
+    static let minimumNights = 3
     enum Status: Equatable, Sendable { case below, within, above }
     let value: Double?
     let range: ClosedRange<Double>?
@@ -59,7 +60,7 @@ struct VitalComparison: Sendable {
         let current = DashboardMath.positive(readings.first ?? nil)
         value = current
         let history = readings.dropFirst().prefix(RecoveryReport.historyDays).compactMap { DashboardMath.positive($0) }
-        if history.count >= 3, let low = history.min(), let high = history.max() {
+        if history.count >= Self.minimumNights, let low = history.min(), let high = history.max() {
             range = low...high
         } else {
             range = nil
@@ -175,9 +176,10 @@ struct SleepData: Sendable {
         return SleepDebt(newestFirst: debtDurations, goal: goal)
     }
 
-    func tonightWindow(through day: Date, at now: Date, calendar: Calendar) -> DateInterval? {
+    func tonightWindow(through day: Date, at now: Date, calendar: Calendar,
+                       minimumNights: Int = BedtimeSuggestion.minimumNights) -> DateInterval? {
         guard mode == .night, stages?.summary.isOngoing != true,
-              debtDurations.compactMap({ $0 }).count >= BedtimeSuggestion.minimumNights,
+              debtDurations.compactMap({ $0 }).count >= minimumNights,
               day.timeIntervalSinceReferenceDate.isFinite, now.timeIntervalSinceReferenceDate.isFinite,
               calendar.isDate(day, inSameDayAs: now),
               let evening = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: day),

@@ -33,6 +33,9 @@ struct TrendReadingList: View {
         VStack(alignment: .leading, spacing: 14) {
             if let selected {
                 row(selected, prominent: true).accessibilityElement(children: .combine)
+                if readings.exerciseGoal != nil {
+                    ExerciseHeartRateView(day: selected.exerciseDay)
+                }
             }
             if let summary = readings.exerciseSummary {
                 Text(summary).font(.headline)

@@ -32,7 +32,7 @@ enum BedtimeSuggestion: Equatable {
     case estimate(bedtime: Date, wake: Date)
     case unavailable(String)
 
-    static let minimumNights = 3
+    static let minimumNights = SleepDebtLimits.minimumBedtimeNights
     static let insufficient = BedtimeSuggestion.unavailable("近 \(SleepDebt.windowNights) 晚至少要有 \(minimumNights) 晚睡眠分期，才能估算入睡时间。")
 
     init?(debt: SleepDebt?, through day: Date, at now: Date, wakeGoal: WakeGoal, calendar: Calendar,

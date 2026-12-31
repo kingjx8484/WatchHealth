@@ -20,6 +20,22 @@ private extension SleepStages.Portion {
     var color: Color { HealthStyle.sleepStageColor(stage) }
 }
 
+struct SleepStageBar: View {
+    let portions: [SleepStages.Portion]
+
+    var body: some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                ForEach(portions) { portion in
+                    portion.color.frame(width: geometry.size.width * CGFloat(portion.share))
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 14).accessibilityHidden(true)
+    }
+}
+
 struct SleepStagesCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .footnote) private var laneWidth: CGFloat = 330
@@ -67,7 +83,7 @@ struct SleepStagesCard: View {
                         }.padding(.top, 8)
                     }
                 }.font(.headline)
-                distribution
+                SleepStageBar(portions: stages.portions)
                 LazyVGrid(columns: layout.metricColumns, spacing: 14) {
                     ForEach(stages.portions) { portion in
                         stageTile(portion)
@@ -82,18 +98,6 @@ struct SleepStagesCard: View {
                 .font(.footnote).foregroundStyle(HealthStyle.muted)
             }
         }
-    }
-
-    private var distribution: some View {
-        GeometryReader { geometry in
-            HStack(spacing: 0) {
-                ForEach(stages.portions) { portion in
-                    portion.color.frame(width: geometry.size.width * CGFloat(portion.share))
-                }
-            }
-            .clipShape(Capsule())
-        }
-        .frame(height: 14).accessibilityHidden(true)
     }
 
     private func stageTile(_ portion: SleepStages.Portion) -> some View {

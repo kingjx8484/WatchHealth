@@ -115,6 +115,8 @@ struct RecoveryReport: Sendable {
 
     let night: NightReading
     let recentSleep: [SleepSummary]
+    let nightHRVStatus: VitalComparison.Status?
+    let nightRestingStatus: VitalComparison.Status?
     let baselineDays: Int
     let pulseBaselineDays: Int
     let hrvBaseline: Double?
@@ -128,10 +130,21 @@ struct RecoveryReport: Sendable {
 
     var level: RecoveryLevel? { score.map { RecoveryLevel(score: $0) } }
 
-    init(newestFirst nights: [NightReading] = [], sleepSummaries: [SleepSummary] = []) {
-        recentSleep = Array(sleepSummaries.sorted { $0.endDate > $1.endDate }.prefix(SleepDebt.windowNights))
+    init(newestFirst nights: [NightReading] = [], sleepSummaries: [SleepSummary] = [],
+         restingHeartRate: [TimedReading] = []) {
+        let orderedSleep = sleepSummaries.sorted { $0.endDate > $1.endDate }
+        recentSleep = Array(orderedSleep.prefix(SleepDebt.windowNights))
         let current = nights.first ?? NightReading()
         night = current
+        if current.seconds != nil, !current.isOngoing {
+            let ordered = Array(orderedSleep.prefix(Self.historyDays + 1).reversed())
+            let resting = NightReading.medians(restingHeartRate, during: ordered)
+            nightHRVStatus = VitalComparison(newestFirst: nights.map(\.hrv)).status
+            nightRestingStatus = VitalComparison(newestFirst: Array(resting.reversed())).status
+        } else {
+            nightHRVStatus = nil
+            nightRestingStatus = nil
+        }
         let history = nights.dropFirst().prefix(Self.historyDays)
         let variability = history.compactMap(\.hrv)
         let pulses = history.compactMap(\.heartRate)

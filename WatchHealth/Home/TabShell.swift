@@ -83,11 +83,16 @@ struct TabShell: View {
         })) { file in
             ExportShareSheet(file: file) { model.exports.finishSharing(id: file.id) }
         }
+        .modifier(ReadGuidePresenter(isPresented: Binding(get: { model.showsReadGuide },
+                                                          set: { model.showsReadGuide = $0 })))
+        .overlay(alignment: .top) { GoalCelebrationBadge() }
+        .sensoryFeedback(.success, trigger: model.celebrations.feedback)
         .overlay {
             if scenePhase != .active { HealthStyle.canvas.ignoresSafeArea() }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { model.suspendReadings() }
+        .onChange(of: scenePhase, initial: true) { previous, phase in
+            model.celebrations.active = phase == .active
+            if phase != .active, previous != phase { model.suspendReadings() }
         }
         .onChange(of: timeZone) {
             if scenePhase == .active { Task { await model.refreshIfDayChanged() } }
@@ -153,6 +158,32 @@ struct TabShell: View {
 }
 
 @MainActor
+struct GoalCelebrationBadge: View {
+    @Environment(HomeModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        let goals = model.celebrations.badge
+        if phase == .active, let first = goals.first {
+            HStack(spacing: 10) {
+                if !DashboardLayout(typeSize: typeSize).stacked {
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(HealthStyle.teal).accessibilityHidden(true)
+                }
+                Text(goals.count == 1 ? "\(first.title)达标" : "多项目标达成")
+                    .foregroundStyle(HealthStyle.ink).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.title2.bold()).padding(.horizontal, 18).padding(.vertical, 14)
+            .background(HealthStyle.surface, in: RoundedRectangle(cornerRadius: 22))
+            .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+            .padding(.horizontal, 16).padding(.top, 8)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+@MainActor
 struct HealthAccessPanel: View {
     @Environment(HomeModel.self) private var model
     var onReadStatus: (() -> Void)? = nil
@@ -160,7 +191,8 @@ struct HealthAccessPanel: View {
     var body: some View {
         let state = model.authorization
         AuthorizationCard(state: state, onReadStatus: onReadStatus) { requestAccess in
-            Task { await model.refresh(requestAccess: requestAccess) }
+            if requestAccess { model.showsReadGuide = true }
+            else { Task { await model.refresh() } }
         }
     }
 }

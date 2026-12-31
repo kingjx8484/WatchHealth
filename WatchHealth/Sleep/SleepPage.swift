@@ -3,6 +3,8 @@ import SwiftUI
 
 @MainActor
 struct SleepPage: View {
+    private enum Anchor: Hashable { case overview }
+
     @Environment(HomeModel.self) private var home
     @Environment(\.scenePhase) private var scenePhase
     @State private var mode = SleepMode.night
@@ -11,8 +13,10 @@ struct SleepPage: View {
     @State private var loaded: (request: SleepRequest, result: QueryResult<SleepData>, readAt: Date)?
     @State private var loadedVitals: (request: SleepRequest, value: SleepVitals)?
     @State private var scoreExpanded = false
+    @State private var showWeekShares = false
     @State private var choosingDate = false
     @State private var comparing = false
+    @AccessibilityFocusState private var dateFocused: Bool
 
     private var sleepAccess: SleepAccess {
         guard let manager = home.manager else { return .hidden }
@@ -53,11 +57,12 @@ struct SleepPage: View {
         DashboardPage(tab: .sleep) {
             SleepHeader(mode: $mode, selection: $selection, date: request.day, today: today,
                         historyReady: historyReady, canChooseDate: dateRange != nil, choosingDate: $choosingDate,
-                        stages: stages, score: score, scoreCaption: SleepScore.caption(for: response, mode: mode),
-                        conclusion: vitals?.conclusion) { target in
+                        dateFocus: $dateFocused, stages: stages, score: score,
+                        scoreCaption: SleepScore.caption(for: response, mode: mode), conclusion: vitals?.conclusion) { target in
                 if target == .score { scoreExpanded = true }
                 withAnimation { proxy.scrollTo(target, anchor: .top) }
             }
+            .id(Anchor.overview)
         } content: {
             if (sleepAccess != .readable || (stages == nil && empty.suggestsAccessCheck)) &&
                 (home.needsAccessGuide || home.readings.snapshots[HealthMetric.sleep.id]?.isEmpty == true) {
@@ -105,6 +110,13 @@ struct SleepPage: View {
                     } else if vitalRequest != nil {
                         ProgressView("正在读取生命体征…")
                     }
+                    if let data, let week = SleepWeek(data: data, through: request.day, calendar: calendar) {
+                        SleepWeekCard(showShares: $showWeekShares, week: week, range: dateRange) { chosen in
+                            guard selectDay(chosen, for: request) else { return }
+                            proxy.scrollTo(Anchor.overview, anchor: .top)
+                            dateFocused = true
+                        }
+                    }
                 }
                 PageLinkCard(route: .sleep, title: "睡眠记录", symbol: "bed.double.fill", color: HealthStyle.purple,
                              detail: "查看最近七晚、分段明细和原始记录")
@@ -114,9 +126,7 @@ struct SleepPage: View {
         .sheet(isPresented: $choosingDate) {
             if let dateRange {
                 SleepDateSheet(day: request.day, range: dateRange, mode: mode) { chosen in
-                    let current = Date()
-                    guard request == currentRequest(at: current, calendar: .current), historyReady else { return }
-                    selection.select(chosen, at: current, calendar: calendar)
+                    _ = selectDay(chosen, for: request)
                 }
             }
         }
@@ -136,6 +146,17 @@ struct SleepPage: View {
         .task(id: request.report) { await loadBoundary(for: request.report) }
         .task(id: request) { await loadSleep(for: request) }
         .task(id: vitalRequest) { await loadVitals(for: vitalRequest, data: data) }
+    }
+
+    private func selectDay(_ chosen: Date, for request: SleepRequest) -> Bool {
+        let now = Date()
+        let calendar = Calendar.current
+        let ready = boundary?.report == request.report && boundary?.failed == false
+        guard request.report != nil, request == currentRequest(at: now, calendar: calendar),
+              let range = selection.pickerRange(historyReady: ready, at: now, calendar: calendar),
+              range.contains(calendar.startOfDay(for: chosen)) else { return false }
+        selection.select(chosen, at: now, calendar: calendar)
+        return true
     }
 
     private func loadBoundary(for report: ReportRequest?) async {
@@ -248,6 +269,7 @@ private struct SleepHeader: View {
     let historyReady: Bool
     let canChooseDate: Bool
     @Binding var choosingDate: Bool
+    let dateFocus: AccessibilityFocusState<Bool>.Binding
     let stages: SleepStages?
     let score: SleepScore?
     let scoreCaption: String?
@@ -418,6 +440,7 @@ private struct SleepHeader: View {
             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .disabled(!canChooseDate)
+        .accessibilityFocused(dateFocus)
         .accessibilityHint(canChooseDate ? "选择睡眠日期" : "")
     }
 

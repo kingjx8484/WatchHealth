@@ -58,6 +58,7 @@ struct BreathingView: View {
         }
         .multilineTextAlignment(.center).foregroundStyle(.white).padding(20)
         .background { breathGradient.ignoresSafeArea() }
+        .overlay(alignment: .top) { GoalCelebrationBadge() }
         .onChange(of: phase, initial: true) { _, newPhase in
             let now = ProcessInfo.processInfo.systemUptime
             session.setActive(newPhase == .active, at: now)
